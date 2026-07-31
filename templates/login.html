@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>금융치료 처방전 - 로그인</title>
+    <link rel="stylesheet" href="/static/css/login.css">
+
+</head>
+<body>
+    <div class="screen">
+        <main class="app">
+            <section class="auth-card">
+                <div class="auth-inner">
+                    <div class="auth-header">
+                        <div class="brand-icon">
+                            <img src="https://img.icons8.com/?size=100&id=81644&format=png&color=000000" alt="Dr.AI Logo" class="logo" />
+                        </div>
+                        <h1>오늘의 처방전</h1>
+                        <p class="lead">Dr.AI 맞춤 금융 치료 서비스</p>
+                    </div>
+                    
+                    <div class="ai-badge">AI 진료중! Dr.AI가 당신의 투자를 진단합니다.</div>
+
+                    <form class="login-form" action="/login" method="post">
+                        <div>
+                            <label class="input-label">유저명</label>
+                            <input type="text" placeholder="닉네임을 입력하세요" class="text-input" name="user_name"/>
+                        </div>
+
+                        <div>
+                            <label class="input-label">Password</label>
+                            <input type="password" placeholder="비밀번호를 입력하세요" class="text-input" name="password" />
+                        </div>
+
+                        <div class="row-between">
+                            <label class="checkbox-label"><input type="checkbox" /> 자동 로그인</label>
+                            <a href="/signup" class="link-small">회원가입</a>
+                        </div>
+
+                        <button type="submit" class="primary-btn" onclick="window.location.href='/main'">진료 시작하기</button>
+                    </form>
+                </div>
+            </section>
+        </main>
+    </div>
+</body>
+</html>

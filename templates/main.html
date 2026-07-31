@@ -1,0 +1,236 @@
+﻿<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>금융치료 처방전</title>
+  <link rel="stylesheet" href="/static/css/main.css" />
+  <!-- <link rel="stylesheet" href="main.css" /> -->
+</head>
+<body>
+  <div class="screen">
+    <main class="app">
+      <header class="top-header">
+        <div class="header-content">
+            <img src="https://img.icons8.com/?size=100&id=81644&format=png&color=000000" alt="Dr.AI Logo" class="logo" />
+            <div>
+                <div>
+                <div class="title-group">
+                    <div class="title-texts">
+                    <p>오늘의 처방전</p>
+                </div>
+                </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="toggle-group">
+          <span class="toggle-label">자동 처방중</span>
+          <label class="toggle-switch">
+            <input type="checkbox" class="toggle-input" checked />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </header>
+
+      <div class="patient_info">
+        <h4>환자명</h4>
+        <p>{{ user_name }}</p>
+        <a href="/login" class="login-link">로그아웃</a>
+      </div>
+
+      <section class="portfolio-card">
+        <div class="portfolio-price">
+          <div>
+              <p class="section-name">{{ account_number }}</p>
+              <strong class="portfolio-amount">12,430,000원</strong>
+              <p class="portfolio-return"><span>+3.4% (+50,000원)</span></p>
+          </div>
+          <img src="/static/images/stamp.png" />
+          <!-- <img src="C:\pres_stock\static\images\stamp.png" /> -->
+
+        </div>
+        <div class="asset-wrap">
+
+              <div class="asset-box">
+                  <div class="asset-icon">
+                      <img src="https://img.icons8.com/?size=100&id=IZaZBywsmSjn&format=png&color=000000" alt="KRW">
+                  </div>
+
+                  <div class="asset-info">
+                      <span class="asset-title">KRW</span>
+                      <span class="asset-value">{{ balance_krw }}원</span>
+                  </div>
+              </div>
+
+              <div class="asset-box">
+                  <div class="asset-icon">
+                      <img src="https://img.icons8.com/?size=100&id=15532&format=png&color=000000" alt="USD">
+                  </div>
+
+                  <div class="asset-info">
+                      <span class="asset-title">USD</span>
+                      <span class="asset-value">${{ balance_usd }}</span>
+                  </div>
+              </div>
+
+          </div>
+      </section>
+        
+      <div class="section-heading">
+        <div class="section-title-row">
+          <h5>현재 치료 중</h5>
+          <span class="tag-label">{{ portfolio_kr|length + portfolio_us|length }}건 보유</span>
+        </div>
+        <a class="section-link" href="/treat_record">전체 치료 목록 ›</a>
+      </div>
+
+      <section class="treatment-card">
+
+        <div class="treatment-tab">
+          <button class="tab-btn active" data-target="domestic">국내 ({{ portfolio_kr|length }})</button>
+          <button class="tab-btn" data-target="overseas">해외 ({{ portfolio_us|length }})</button>
+        </div>
+
+        <!-- 국내 -->
+        <div id="domestic" class="treatment-list active">
+          {% for kr_stock in portfolio_kr %}
+          <article class="treatment-item">
+            <div class="item-left">
+              <img src="https://img.icons8.com/?size=100&id=9537&format=png&color=1F7A3B" class="ticker-circle">
+
+              <div class="ticker-info">
+                <p class="ticker-name">{{ kr_stock.name }}</p>
+
+                <div class="item-meta">
+                  <span class="pill green">치료 D+4</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="item-right">
+              <span class="item-price">{{ "{:,}".format(kr_stock['marketValue']['amount']|int) }}원</span>
+              <span class="item-change positive">
+                  {{ "{:,}".format(kr_stock['profitLoss']['amount']|int) }}
+                  ({{ "%.1f"|format((kr_stock['profitLoss']['rate']|float) * 100) }}%)
+              </span>
+            </div>
+          </article>
+          {% endfor %}
+
+        </div>
+
+        <!-- 해외 -->
+        <div id="overseas" class="treatment-list">
+
+          {% for us_stock in portfolio_us %}
+          <article class="treatment-item">
+            <div class="item-left">
+              <img src="https://img.icons8.com/?size=100&id=9537&format=png&color=1F7A3B" class="ticker-circle">
+
+              <div class="ticker-info">
+                <p class="ticker-name">{{ us_stock.name }}</p>
+
+                <div class="item-meta">
+                  <span class="pill green">치료 D+4</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="item-right">
+              <span class="item-price">${{ "%.2f"|format(us_stock['marketValue']['amount']|float) }}</span>
+              
+              <span class="item-change {{ 'positive' if us_stock['profitLoss']['amount']|float < 0 else 'negative' }}">
+                  {{ "%.2f"|format(us_stock['profitLoss']['amount']|float) }}
+                  ({{ "%.1f"|format((us_stock['profitLoss']['rate']|float) * 100) }}%)
+              </span>
+            </div>
+          </article>
+          {% endfor %}
+
+        </div>
+
+      </section>
+
+      <div class="comment-section">
+        <div class="comment-content">
+          <img src="https://img.icons8.com/?size=100&id=hwWsopzNm7N2&format=png&color=1F7A3B" alt="Dr.AI Logo" class="logo-comment" />
+          <div>
+              <p>추세추종을 기반으로 실시간으로 진단하고 처방합니다.</p>
+              <p>모든 투자의 최종 책임은 본인에게 있습니다.</p>
+          </div>
+        </div>
+
+        <div>
+          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo" class="logo-bottom" />
+          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo" class="logo-bottom" />
+          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo" class="logo-bottom" />
+        </div>
+      </div>
+    
+    </main>
+  </div>
+
+<script>
+  // ==========================
+  // 최근 치료 결과 탭
+  // ==========================
+  const resultTabs = document.querySelectorAll(".tab-button");
+  const successList = document.getElementById("success-list");
+  const failList = document.getElementById("fail-list");
+
+  if (resultTabs.length && successList && failList) {
+    resultTabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        resultTabs.forEach((btn) => btn.classList.remove("active"));
+        tab.classList.add("active");
+
+        if (tab.dataset.tab === "success") {
+          successList.classList.remove("hidden");
+          failList.classList.add("hidden");
+        } else {
+          failList.classList.remove("hidden");
+          successList.classList.add("hidden");
+        }
+      });
+    });
+  }
+
+  // ==========================
+  // 자동 처방 토글
+  // ==========================
+  const toggleInput = document.querySelector(".toggle-input");
+  const toggleLabel = document.querySelector(".toggle-label");
+
+  if (toggleInput && toggleLabel) {
+    toggleInput.addEventListener("change", () => {
+      toggleLabel.textContent = toggleInput.checked
+        ? "자동 처방중"
+        : "자동 처방 해제";
+    });
+  }
+
+  // ==========================
+  // 현재 치료중 (국내 / 해외)
+  // ==========================
+  const treatmentTabs = document.querySelectorAll(".tab-btn");
+  const treatmentLists = document.querySelectorAll(".treatment-list");
+
+  if (treatmentTabs.length && treatmentLists.length) {
+    treatmentTabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        treatmentTabs.forEach((btn) => btn.classList.remove("active"));
+        treatmentLists.forEach((list) => list.classList.remove("active"));
+
+        tab.classList.add("active");
+
+        const target = document.getElementById(tab.dataset.target);
+        if (target) {
+          target.classList.add("active");
+        }
+      });
+    });
+  }
+</script>
+</body>
+</html>

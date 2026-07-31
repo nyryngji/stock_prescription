@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>금융치료 처방전 - 로그인</title>
+    <link rel="stylesheet" href="/static/css/signup.css">
+
+</head>
+<body>
+    <div class="screen">
+        <main class="app">
+            <section class="auth-card">
+                <div class="auth-inner">
+                    <div class="auth-header">
+                        <div class="brand-icon">
+                            <img src="https://img.icons8.com/?size=100&id=81644&format=png&color=000000" alt="Dr.AI Logo" class="logo" />
+                        </div>
+                        <h1>오늘의 처방전</h1>
+                        <p class="lead">회원가입</p>
+                    </div>
+                    
+                    <form class="login-form" action="/signup" method="post">
+                        <div>
+                            <label class="input-label">Name</label>
+                            <input type="text" placeholder="닉네임을 입력하세요" class="text-input" name="nickname"/>
+                        </div>
+
+                        <div>
+                            <label class="input-label">Password</label>
+                            <input type="password" placeholder="비밀번호를 입력하세요" class="text-input" name="password"/>
+                        </div>
+
+                        <div>
+                            <label class="input-label">토스 API KEY</label>
+                            <input type="password" placeholder="토스증권 API KEY를 입력하세요" class="text-input" name="toss_api_key"/>
+                        </div>
+
+                        <div>
+                            <label class="input-label">토스 API SECRET KEY</label>
+                            <input type="password" placeholder="토스증권 SECRET API KEY를 입력하세요" class="text-input" name="toss_secret_key"/>
+                        </div>
+
+                        <button type="submit" class="primary-btn">회원가입 완료</button>
+                    </form>
+                </div>
+            </section>
+        </main>
+    </div>
+</body>
+</html>
