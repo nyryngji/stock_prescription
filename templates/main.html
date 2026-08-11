@@ -36,18 +36,17 @@
       <div class="patient_info">
         <h4>환자명</h4>
         <p>{{ user_name }}</p>
-        <a href="/login" class="login-link">로그아웃</a>
+        <a href="/logout" class="login-link">로그아웃</a>
       </div>
 
       <section class="portfolio-card">
         <div class="portfolio-price">
           <div>
               <p class="section-name">{{ account_number }}</p>
-              <strong class="portfolio-amount">12,430,000원</strong>
-              <p class="portfolio-return"><span>+3.4% (+50,000원)</span></p>
+              <strong class="portfolio-amount">{{ "{:,}".format(my_assets_price) }}원</strong>
+              <p class="portfolio-return"><span>{{ my_profit_percent }}% ({{ "{:,}".format(my_profit) }}원)</span></p>
           </div>
           <img src="/static/images/stamp.png" />
-          <!-- <img src="C:\pres_stock\static\images\stamp.png" /> -->
 
         </div>
         <div class="asset-wrap">
@@ -103,14 +102,14 @@
                 <p class="ticker-name">{{ kr_stock.name }}</p>
 
                 <div class="item-meta">
-                  <span class="pill green">치료 D+4</span>
+                  <span class="pill green">치료 D+{{ kr_stock['purchaseDate'] }}</span>
                 </div>
               </div>
             </div>
 
             <div class="item-right">
               <span class="item-price">{{ "{:,}".format(kr_stock['marketValue']['amount']|int) }}원</span>
-              <span class="item-change positive">
+              <span class="item-change {{ 'positive' if kr_stock['profitLoss']['amount']|float > 0 else 'negative' }}">
                   {{ "{:,}".format(kr_stock['profitLoss']['amount']|int) }}
                   ({{ "%.1f"|format((kr_stock['profitLoss']['rate']|float) * 100) }}%)
               </span>
@@ -132,7 +131,7 @@
                 <p class="ticker-name">{{ us_stock.name }}</p>
 
                 <div class="item-meta">
-                  <span class="pill green">치료 D+4</span>
+                  <span class="pill green">치료 D+{{ us_stock['purchaseDate'] }}</span>
                 </div>
               </div>
             </div>
@@ -140,7 +139,7 @@
             <div class="item-right">
               <span class="item-price">${{ "%.2f"|format(us_stock['marketValue']['amount']|float) }}</span>
               
-              <span class="item-change {{ 'positive' if us_stock['profitLoss']['amount']|float < 0 else 'negative' }}">
+              <span class="item-change {{ 'positive' if us_stock['profitLoss']['amount']|float > 0 else 'negative' }}">
                   {{ "%.2f"|format(us_stock['profitLoss']['amount']|float) }}
                   ({{ "%.1f"|format((us_stock['profitLoss']['rate']|float) * 100) }}%)
               </span>

@@ -9,21 +9,23 @@ from starlette.middleware.sessions import SessionMiddleware
 from func import *
 from datetime import datetime
 from for_security import *
+from db import engine
+from sqlalchemy import text
+
+api_key = os.getenv("api_key")
+secret_key = os.getenv("secret_key")
+current_date = date.today()
+
+KST = timezone(timedelta(hours=9))
 
 app = FastAPI()
 
 templates = Jinja2Templates(directory="templates")
 
-app.add_middleware(SessionMiddleware, secret_key="212rgsdjfjkdsg")
+app.add_middleware(SessionMiddleware, secret_key="212rgsdjfjkdsg", max_age=60 * 60 * 24)
+
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
-
-conn_str = (
-    "DRIVER={ODBC Driver 17 for SQL Server};"
-    "SERVER=localhost;"
-    "DATABASE=presstock;"
-    "Trusted_Connection=yes;"
-)
 
 @app.get("/")
 def first_page(request: Request):
@@ -48,17 +50,14 @@ def login(
     user_name: str = Form(...),
     password: str = Form(...)
 ):
-    conn = pyodbc.connect(conn_str)
-    cursor = conn.cursor()
 
-    # 비밀번호 조건 제거
-    cursor.execute("""
-        SELECT *
-        FROM user_info
-        WHERE 유저명 = ?
-    """, user_name)
+    with engine.connect() as conn:
+        query = text("SELECT * FROM user_info WHERE 유저명 = :user_name")
 
-    row = cursor.fetchone()
+        result = conn.execute(query, {"user_name": user_name})
+
+        # 단건 조회 시 fetchone(), 다건 조회 시 fetchall()
+        row = result.fetchone()
 
     if row is None:
         return {"success": False, "msg": "아이디가 존재하지 않습니다."}
@@ -99,33 +98,28 @@ def signup(
     # 계좌번호 조회 후 저장
     account_number = account_info(access_token)
 
-    conn = pyodbc.connect(conn_str)
-    cursor = conn.cursor()
+    with engine.begin() as conn:
+        query = text("""
+            INSERT INTO user_info
+            (유저명, 비밀번호, 토스_api_key, 토스_api_secret_key, 가입일, 계좌번호)
+            VALUES (:nickname, :password, :api_key, :secret_key, :created_at, :account_number)
+        """)
 
-    cursor.execute("""
-        INSERT INTO user_info
-        (유저명, 비밀번호, 토스_api_key, 토스_api_secret_key, 가입일, 계좌번호)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (
-            nickname,
-            hash_password(password),        # bcrypt
-            encrypt(toss_api_key),          # AES
-            encrypt(toss_secret_key),       # AES
-            pyodbc.Timestamp.now(),
-            encrypt(account_number)         # AES
-        ))
-
-    conn.commit()
-    cursor.close()
-    conn.close()
+        conn.execute(query, {
+            "nickname": nickname,
+            "password": hash_password(password),
+            "api_key": encrypt(toss_api_key),
+            "secret_key": encrypt(toss_secret_key),
+            "created_at": datetime.now(),
+            "account_number": encrypt(account_number)
+        })
 
     return RedirectResponse(url="/login", status_code=303)
 
+# 메인 페이지 
 @app.get("/main")
 def main_page(request: Request):
-    conn = pyodbc.connect(conn_str)
-    
+
     # 유저명, toss api 가져오기
     user_name = request.session.get("user_name")
     account_no = request.session.get("account_no")
@@ -138,8 +132,11 @@ def main_page(request: Request):
 
 
     # 현재 매수 중인 주식
-    portfolio_kr, portfolio_us, asset_count = my_assets_info(access_token)
-     
+    portfolio_kr, portfolio_us, asset_count, my_invest_price, my_assets_price = my_assets_info(access_token, current_date, exchange_rate)
+    my_profit = int(my_assets_price - my_invest_price)
+    my_profit_percent = round(my_profit / int(my_invest_price) * 100, 2) 
+
+    
     return templates.TemplateResponse(
         request=request,
         name="main.html",
@@ -151,23 +148,74 @@ def main_page(request: Request):
             "balance_usd": balance_usd,
             "portfolio_kr" : portfolio_kr,
             "portfolio_us" : portfolio_us,
-            "asset_count" : asset_count
+            "asset_count" : asset_count,
+            "my_assets_price" : int(my_assets_price),
+            "my_profit" : my_profit, 
+            "my_profit_percent" : my_profit_percent
         },
     )
 
 @app.get("/treat_record")
-def main_page(request: Request):
+def show_treat_record(request: Request):
+    access_token = request.session.get("access_token")
 
-    df = buy_sell_record(access_token)
-    result_df = for_show_bs_record(df)
+    with engine.connect() as conn:
+        query = text("SELECT * FROM prescription_history")
+        db_ph = conn.execute(query).fetchall()   
 
-    groups = result_df.groupby('판매날짜', sort=False)
+    db_ph = pd.DataFrame(db_ph)
+    db_ph['매도일'] = pd.to_datetime(db_ph['매도일'])
+    db_ph['연월'] = db_ph['매도일'].dt.strftime('%Y-%m')
+    db_ph['환율전환 후 손익금액'] = np.where(db_ph['통화'] == 'USD', db_ph['손익금액'] * exchange_rate, db_ph['손익금액'])
+
+    grouped_records = {}
+    db_ph['매도일'] = pd.to_datetime(db_ph['매도일']).dt.strftime('%Y-%m-%d')
+
+    for i,j in sorted(db_ph.groupby('연월'), reverse=True):
+        grouped_records[i] = j.to_dict(orient="records")
+
+    plus_cnt, minus_cnt, plus_money, minus_money = return_pm(db_ph)
+
+    success_rate = round(plus_cnt / (plus_cnt + minus_cnt) * 100, 2) # 치료 성공률
+    profit_loss_ratio = round(abs((plus_money / plus_cnt) / (minus_money / minus_cnt)), 2) # 손익비
+
+    best_profit_name, best_profit, worst_profit_name, worst_profit = return_bw_profit_info(db_ph)
+
+    # 손익 그래프
+    for_graph_df = db_ph.groupby('연월').agg({'환율전환 후 손익금액': 'sum'}).reset_index()
+    for_graph_df['환율전환 후 손익금액'] = for_graph_df['환율전환 후 손익금액'].astype('int') 
+
+    graph_label = for_graph_df['연월'].tolist()
+    graph_value = for_graph_df['환율전환 후 손익금액'].tolist()
 
     return templates.TemplateResponse(
         request=request,
         name="treat_record.html",
         context={
             "request": request,
-            "groups" : groups
+            "len_records": len(db_ph),
+            "grouped_records": grouped_records,
+            "max_profit_loss_percentage": db_ph['손익률'].min(),
+            "avg_holding_period": round(db_ph['보유기간'].mean(), 1),
+            "success_rate": success_rate,
+            "profit_loss_ratio": profit_loss_ratio,
+            "avg_profit_loss_percentage": round(db_ph['손익률'].mean(), 2),
+            "best_profit_name" : best_profit_name, 
+            "best_profit" : best_profit, 
+            "worst_profit_name" : worst_profit_name, 
+            "worst_profit" : worst_profit,
+            "graph_label" : graph_label,
+            "graph_value" : graph_value
         },
+    )
+
+
+@app.get("/logout")
+def logout_page(request: Request):
+    request.session.clear()
+
+    return templates.TemplateResponse(
+        request=request,
+        name="login.html",
+        context={"request": request},
     )

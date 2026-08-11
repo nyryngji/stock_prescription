@@ -1,28 +1,22 @@
+from sqlalchemy import text
 import time
 import requests
 from dotenv import load_dotenv
 import os
 from zoneinfo import ZoneInfo
 import pandas as pd
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 import numpy as np
+from db import engine 
 
 load_dotenv()
-
-conn_str = (
-    "DRIVER={ODBC Driver 17 for SQL Server};"
-    "SERVER=localhost;"
-    "DATABASE=presstock;"
-    "Trusted_Connection=yes;"
-)
 
 # 필요 변수
 api_key = os.getenv("api_key")
 secret_key = os.getenv("secret_key")
-current_date = datetime.now().strftime('%Y-%m-%d')
+current_date = date.today()
 
 KST = timezone(timedelta(hours=9))
-
 
 # access token 생성하기
 def make_access_token(api_key, secret_key):
@@ -42,6 +36,25 @@ def make_access_token(api_key, secret_key):
     return access_token
 
 access_token = make_access_token(api_key, secret_key)
+
+# 환율 조회
+def return_exchange_rate(access_token):
+    exchange_rate = requests.get(
+        "https://openapi.tossinvest.com/api/v1/exchange-rate",
+        headers={
+          "Authorization": f"Bearer {access_token}"
+        },
+        params={
+          "baseCurrency": "USD",
+          "quoteCurrency": "KRW"
+        }
+    ).json()['result']['midRate']
+
+    exchange_rate = float(exchange_rate)
+
+    return exchange_rate
+
+exchange_rate = return_exchange_rate(access_token)
 
 # 거래대금 100억 이상 상위 50개 추출
 def return_amount_top50(access_token):
@@ -367,7 +380,7 @@ def trend_following_feature(candle_df):
     return candle_df
 
 # 주식 종목 이름 찾기
-def find_stock_name(symbol):
+def find_stock_name(symbol, access_token):
     stock_name = requests.get(
         "https://openapi.tossinvest.com/api/v1/stocks",
         headers={
@@ -397,20 +410,42 @@ def return_kospi_status(amount_top100_candle_df):
     return is_market_bull
 
 # 현재 보유 종목 정보 가져오기
-def my_assets_info(access_token):
-  my_assets = requests.get(
-      "https://openapi.tossinvest.com/api/v1/holdings",
-      headers={
+def my_assets_info(access_token, current_date, exchange_rate):
+
+    my_assets = requests.get(
+        "https://openapi.tossinvest.com/api/v1/holdings",
+        headers={
         "X-Tossinvest-Account": "1",
         "Authorization": f"Bearer {access_token}"
-      },
-  ).json()['result']['items']
+        },
+    ).json()['result']['items']
 
-  portfolio_kr = [i for i in my_assets if i['marketCountry'] == 'KR']
-  portfolio_us = [i for i in my_assets if i['marketCountry'] == 'US']
-  asset_count = len(my_assets)
+    with engine.connect() as conn:
+        # SQLAlchemy에서는 SQL문 작성 시 text()로 감싸주는 것이 안전합니다.
+        query = text("SELECT 종목코드, 최초매수일 FROM current_prescription")
+        db_cp = conn.execute(query).fetchall()
 
-  return portfolio_kr, portfolio_us, asset_count
+    purchase_date_map = {row[0]: (current_date - row[1]).days for row in db_cp}
+
+    for item in my_assets:
+        item['purchaseDate'] = purchase_date_map.get(item['symbol'])
+
+    my_invest_price = 0
+    my_assets_price = 0
+    for i in my_assets:
+        if i['marketCountry'] == 'US':
+            my_invest_price += round(float(i['marketValue']['purchaseAmount']),2) * exchange_rate
+            my_assets_price += round(float(i['marketValue']['amount']),2) * exchange_rate
+        else:
+            my_invest_price += float(i['marketValue']['purchaseAmount']) 
+            my_assets_price += float(i['marketValue']['amount']) 
+
+
+    portfolio_kr = [i for i in my_assets if i['marketCountry'] == 'KR']
+    portfolio_us = [i for i in my_assets if i['marketCountry'] == 'US']
+    asset_count = len(my_assets)
+
+    return portfolio_kr, portfolio_us, asset_count, my_invest_price, my_assets_price
 
 # 계좌 번호 조회
 def account_info(access_token):
@@ -513,68 +548,40 @@ def buy_sell_record(access_token):
 
     return df
 
-# 주식 손익 내역 계산 (주식 매매 기록 조회로 생성된 dataframe 넣기)
-def for_show_bs_record(df):
-    results = []
+# 손익비, 수익률 계산
+def return_pm(trade_df):
+    plus_cnt, minus_cnt = 0, 0
+    plus_money, minus_money = 0, 0
 
-    # 2. Symbol별 계산
-    for symbol in df['symbol'].unique():
-        one_symbol_df = df[df['symbol'] == symbol].copy()
-        one_symbol_df = one_symbol_df.sort_values('filledAt_dt').reset_index(
-            drop=True
-        )
+    for idx,row in trade_df.iterrows():
+        if row['통화'] == 'KRW':
+            if row['손익률'] > 0:
+                plus_cnt += 1
+                plus_money += row['환율전환 후 손익금액']
+            else:
+                minus_cnt += 1
+                minus_money += row['환율전환 후 손익금액']
+        elif row['통화'] == 'USD':
+            if row['손익률'] > 0:
+                plus_cnt += 1
+                plus_money += row['환율전환 후 손익금액'] 
+            else:
+                minus_cnt += 1
+                minus_money += row['환율전환 후 손익금액'] 
 
-        total_qty = 0.0
-        total_cost = 0.0
+    return plus_cnt, minus_cnt, plus_money, minus_money
 
-        for idx, row in one_symbol_df.iterrows():
-            side = row['side']
-            qty = row['filledQuantity']
-            price = row['averageFilledPrice']
-            amount = row['filledAmount']
-            comm = row['commission']
-            filled_dt = row['filledAt']
+# 최고, 최악 손익 종목 정보
+def return_bw_profit_info(trade_df):
+    profit_margin_df = trade_df.groupby('종목명').agg({'환율전환 후 손익금액': 'sum'}).reset_index()
 
-            if side == 'BUY':
-                total_qty += qty
-                total_cost += amount + comm
+    # 최대 / 최소 행 전체 가져오기
+    max_row = profit_margin_df.loc[profit_margin_df['환율전환 후 손익금액'].idxmax()]
+    min_row = profit_margin_df.loc[profit_margin_df['환율전환 후 손익금액'].idxmin()]
 
-            elif side == 'SELL':
-                # ⚠️ 보유 수량이 0 이하인데 SELL이 먼저 온 경우 (과거 매수 데이터 누락)
-                if total_qty <= 0:
-                    # 과거 매수 기록이 없어 계산 불가능하므로 Skip 처리하거나 예외 표시
-                    avg_price = None
-                    cost_basis = None
-                    pnl_amount = None
-                    pnl_rate = None
-                else:
-                    avg_price = total_cost / total_qty
-                    cost_basis = qty * avg_price
-                    net_sell_amount = amount - comm
+    best_profit_name = max_row['종목명']
+    best_profit= int(max_row['환율전환 후 손익금액'])
+    worst_profit_name = min_row['종목명']
+    worst_profit = int(min_row['환율전환 후 손익금액'])
 
-                    pnl_amount = net_sell_amount - cost_basis
-                    pnl_rate = (pnl_amount / cost_basis) * 100
-
-                    total_qty -= qty
-                    total_cost -= cost_basis
-
-                results.append({
-                    'symbol': symbol,
-                    '판매날짜': filled_dt,
-                    '평균구매가': round(avg_price, 4) if avg_price else None,
-                    '손익금액': round(pnl_amount, 2) if pnl_amount else None,
-                    '손익률': round(pnl_rate, 2) if pnl_rate else None,
-                })
-
-    # 3. 결과 데이터프레임 생성 및 정렬
-    result_df = pd.DataFrame(results)[
-        ['symbol', '판매날짜', '평균구매가', '손익금액', '손익률']
-    ]
-
-    result_df = result_df.sort_values('판매날짜')
-    result_df = result_df.dropna()
-
-    result_df['KO/US'] = np.where(result_df['symbol'].str.len() == 6, 'KO', 'US')
-    # groups = result_df.groupby('Sell_Date', sort=False)
-
-    return result_df
+    return best_profit_name, best_profit, worst_profit_name, worst_profit

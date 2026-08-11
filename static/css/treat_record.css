@@ -556,11 +556,10 @@ body {
 
 
 .record-item{
-    display:flex;
-    align-items:center;
-    gap:12px;
-    justify-content: space-between;
-
+  display:flex;
+  align-items:center;
+  gap:12px;
+  justify-content: space-between;
 }
 
 .record-item{
@@ -573,7 +572,7 @@ body {
 
 /* 종목 정보 */
 .record-left{
-    width:80px;
+    width:75px;
     flex-shrink:0;
 }
 

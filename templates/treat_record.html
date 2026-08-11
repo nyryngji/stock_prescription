@@ -32,15 +32,15 @@
                     <div class="summary-stats">
                         <div class="mini-stat">
                             <p class="mini-label">총 치료 건수</p>
-                            <strong>124건</strong>
+                            <strong>{{ len_records }}건</strong>
                         </div>
                         <div class="mini-stat">
                             <p class="mini-label">치료 성공률</p>
-                            <strong>78%</strong>
+                            <strong>{{ success_rate }}%</strong>
                         </div>
                         <div class="mini-stat">
                             <p class="mini-label">평균 수익률</p>
-                            <strong>+4.7%</strong>
+                            <strong>{{ avg_profit_loss_percentage }}%</strong>
                         </div>
                     </div>
                 </div>
@@ -78,15 +78,15 @@
                         <div class="report-stats">
                             <div class="report-stat">
                                 <p class="report-label">최대 낙폭(MDD)</p>
-                                <strong>-12.4%</strong>
+                                <strong>{{ max_profit_loss_percentage }}%</strong>
                             </div>
                             <div class="report-stat">
                                 <p class="report-label">손익비</p>
-                                <strong>2.3 : 1</strong>
+                                <strong>{{ profit_loss_ratio }} : 1</strong>
                             </div>
                             <div class="report-stat">
                                 <p class="report-label">평균 처방 기간</p>
-                                <strong>9.2일</strong>
+                                <strong> {{ avg_holding_period }}일</strong>
                             </div>
                         </div>
                     </div>
@@ -96,13 +96,13 @@
                         <div class="report-stats">
                             <div class="report-stat">
                                 <p class="report-label">최강 치료제</p>
-                                <strong>AAPL</strong>
-                                <p class="report-label">+18.5%</p>
+                                <strong>{{ best_profit_name }}</strong>
+                                <p class="report-label">{{ "{:,}".format(best_profit) }}원</p>
                             </div>
                             <div class="report-stat">
                                 <p class="report-label">최악 치료제</p>
-                                <strong>TSLA</strong>
-                                <p class="report-label">-24.3%</p>
+                                <strong>{{ worst_profit_name }}</strong>
+                                <p class="report-label">{{ "{:,}".format(worst_profit) }}원</p>
                             </div>
                         </div>
                     </div>
@@ -124,205 +124,49 @@
             </section>
 
             <section class="record-list">
-                <div class="date-group">
-                    <p class="date-label">2026.06.20</p>
-                    <div class="record-items-list">
-                        <article class="record-item">
-                            <div class="record-left">
-                                <div class="record-icon"><img src="/static/images/prescription.png" alt="Success" /></div>
-                                <div>
-                                    <p class="record-title">AAPL</p>
-                                </div>
-                            </div>
-                            <div class="record-status success">치료 완료</div>
-                            <div class="record-dates">
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                            </div>
-                            <div class="record-result">
-                                    <span class="date_format">치료 효과</span>
-                                    <span class="record_per">+5.8%</span>
-                            </div>
-                        </article>
-
-                        <article class="record-item">
-                            <div class="record-left">
-                                <div class="record-icon"><img src="/static/images/prescription.png" alt="Success" /></div>
-                                <div>
-                                    <p class="record-title">AAPL</p>
-                                </div>
-                            </div>
-                            <div class="record-status success">치료 완료</div>
-                            <div class="record-dates">
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                            </div>
-                            <div class="record-result">
-                                    <span class="date_format">치료 효과</span>
-                                    <span class="record_per">+5.8%</span>
-    </div>
-                        </article>
-                    </div>
-                </div>
-
-                {% for date, group in groups %}
+                {% for date, items in grouped_records.items() %}
                     <div class="date-group">
-                        <p class="date-label">{{ date.strftime("%Y.%m.%d") }}</p>
+                        <p class="date-label">{{ date }}</p>
 
                         <div class="record-items-list">
-                            {% for _, item in group.iterrows() %}
-                        
-
+                            <!-- 2. 해당 날짜의 레코드들 반복 -->
+                            {% for item in items %}
                             <article class="record-item">
                                 <div class="record-left">
-                                    <div class="record-icon"><img src="/static/images/prescription.png" alt="Success" /></div>
+                                    <div class="record-icon">
+                                        <img src="/static/images/prescription.png" alt="Success" />
+                                    </div>
                                     <div>
-                                        <p class="record-title">{{ item.symbol }}</p>
+                                        <!-- 데이터베이스의 컬럼명에 맞게 변경하세요 -->
+                                        <p class="record-title">{{ item.종목코드 }}</p> 
                                     </div>
                                 </div>
-                                <div class="record-status success">치료 성공</div>
+
+                                <div class="record-status {{ 'fail' if item.손익률 < 0 else 'success' }}">
+                                    {{ '치료 실패' if item.손익률 < 0 else '치료 성공' }}
+                                </div>
+
                                 <div class="record-dates">
                                     <div class="record-date">
                                         <span class="date_format">처방일</span>
-                                        <span>-</span>
+                                        <span>{{ item.매수일 }}</span>
                                     </div>
                                     <div class="record-date">
-                                        <span class="date_format">종료일</span>
-                                        <span>{{ item.판매날짜 }}</span>
+                                        <span class="date_format">치료일</span>
+                                        <span>{{ item.매도일 }}</span>
                                     </div>
                                 </div>
+
                                 <div class="record-result">
-                                        <span class="date_format">치료 효과</span>
-                                        <span class="record_per">{{ item.손익률 }}%</span>
+                                    <span class="date_format">치료 효과</span>
+                                    <span class="record_per">{{ item.손익률 }}%</span>
                                 </div>
                             </article>
-
                             {% endfor %}
                         </div>
                     </div>
                 {% endfor %}
 
-
-
-
-
-                <div class="date-group">
-                    <p class="date-label">2026.06.18</p>
-                    <div class="record-items-list">
-                        <article class="record-item">
-                            <div class="record-left">
-                                <div class="record-icon"><img src="/static/images/prescription.png" alt="Success" /></div>
-                                <div>
-                                    <p class="record-title">AAPL</p>
-                                </div>
-                            </div>
-                            <div class="record-status success">치료 완료</div>
-                            <div class="record-dates">
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                            </div>
-                            <div class="record-result">
-                                    <span class="date_format">치료 효과</span>
-                                    <span class="record_per">+5.8%</span>
-                            </div>
-                        </article>
-
-                        <article class="record-item">
-                            <div class="record-left">
-                                <div class="record-icon"><img src="/static/images/prescription.png" alt="Success" /></div>
-                                <div>
-                                    <p class="record-title">AAPL</p>
-                                </div>
-                            </div>
-                            <div class="record-status success">치료 완료</div>
-                            <div class="record-dates">
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                            </div>
-                            <div class="record-result">
-                                    <span class="date_format">치료 효과</span>
-                                    <span class="record_per">+5.8%</span>
-    </div>
-                        </article>
-                    </div>
-                </div>
-
-                <div class="date-group">
-                    <p class="date-label">2026.06.17</p>
-                    <div class="record-items-list">
-                        <article class="record-item">
-                            <div class="record-left">
-                                <div class="record-icon"><img src="/static/images/prescription.png" alt="Success" /></div>
-                                <div>
-                                    <p class="record-title">AAPL</p>
-                                </div>
-                            </div>
-                            <div class="record-status success">치료 완료</div>
-                            <div class="record-dates">
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                            </div>
-                            <div class="record-result">
-                                    <span class="date_format">치료 효과</span>
-                                    <span class="record_per">+5.8%</span>
-    </div>
-                        </article>
-
-                        <article class="record-item">
-                            <div class="record-left">
-                                <div class="record-icon"><img src="/static/images/prescription.png" alt="Success" /></div>
-                                <div>
-                                    <p class="record-title">AAPL</p>
-                                </div>
-                            </div>
-                            <div class="record-status success">치료 완료</div>
-                            <div class="record-dates">
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                                <div class="record-date">
-                                    <span class="date_format">처방일</span>
-                                    <span>2026.06.15</span>
-                                </div>
-                            </div>
-                            <div class="record-result">
-                                    <span class="date_format">치료 효과</span>
-                                    <span class="record_per">+5.8%</span>
-                            </div>
-                        </article>
-                    </div>
-                </div>
             </section>
         </main>
     </div>
@@ -341,84 +185,82 @@
     new Chart(ctx, {
         type: "line",
         data: {
-            labels: [
-                "1월","2월","3월","4월",
-                "5월","6월","7월","8월"
-            ],
+            labels: {{ graph_label | tojson }},
             datasets: [{
-                data: [0, 3, 2, 6, 5, 8, 10, 13],
+                data: {{ graph_value | tojson }},
 
                 borderColor: "#1F7A3B",
                 backgroundColor: "rgba(31,122,59,0.08)",
-
                 borderWidth: 2,
                 fill: true,
-
                 tension: 0.4,
-
                 pointRadius: 0,
                 pointHoverRadius: 5,
                 pointHoverBackgroundColor: "#1F7A3B"
             }]
         },
         options: {
-
             responsive: true,
             maintainAspectRatio: false,
 
-            interaction:{
-                mode:'index',
-                intersect:false
+            interaction: {
+                mode: 'index',
+                intersect: false
             },
 
-            plugins:{
-                legend:{
-                    display:false
+            plugins: {
+                legend: {
+                    display: false
                 },
-                tooltip:{
-                    displayColors:false,
-                    callbacks:{
-                        label:(ctx)=>`수익률 ${ctx.parsed.y}%`
+                tooltip: {
+                    displayColors: false,
+                    callbacks: {
+                        // 툴팁: 마우스 올렸을 때 "손익: +28,165원" 또는 "손익: -36,868원"
+                        label: (ctx) => {
+                            const val = ctx.parsed.y;
+                            const sign = val > 0 ? '+' : '';
+                            return `손익: ${sign}${val.toLocaleString('ko-KR')}원`;
+                        }
                     }
                 }
             },
 
-            scales:{
-
-                x:{
-                    grid:{
-                        display:false,
-                        drawBorder:false
+            scales: {
+                x: {
+                    grid: {
+                        display: false,
+                        drawBorder: false
                     },
-                    ticks:{
-                        color:"#888",
-                        font:{
-                            size:11
+                    ticks: {
+                        color: "#888",
+                        font: {
+                            size: 11
                         }
                     }
                 },
 
-                y:{
-                    beginAtZero:true,
-                    grid:{
-                        color:"#f0f0f0",
-                        drawBorder:false
+                y: {
+                    // 손익 그래프는 음수/양수가 모두 나오므로 beginAtZero: false 추천
+                    beginAtZero: false, 
+                    grid: {
+                        color: "#f0f0f0",
+                        drawBorder: false
                     },
-                    ticks:{
-                        color:"#888",
-                        callback:(v)=>v+"%"
+                    ticks: {
+                        color: "#888",
+                        // y축 눈금: 40,000원, 0원, -40,000원
+                        callback: (v) => `${v.toLocaleString('ko-KR')}원`
                     }
                 }
-
             },
 
-            elements:{
-                line:{
-                    capBezierPoints:true
+            elements: {
+                line: {
+                    capBezierPoints: true
                 }
             }
-
         }
+
     });
 
 </script>
