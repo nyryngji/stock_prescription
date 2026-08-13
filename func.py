@@ -571,7 +571,7 @@ def return_pm(trade_df):
 
     return plus_cnt, minus_cnt, plus_money, minus_money
 
-# 최고, 최악 손익 종목 정보
+# 최고, 최악 손익 종목 정보 -> 최고 수익 종목, 수익금액, 최악 손실 종목, 손실금액
 def return_bw_profit_info(trade_df):
     profit_margin_df = trade_df.groupby('종목명').agg({'환율전환 후 손익금액': 'sum'}).reset_index()
 
@@ -585,3 +585,216 @@ def return_bw_profit_info(trade_df):
     worst_profit = int(min_row['환율전환 후 손익금액'])
 
     return best_profit_name, best_profit, worst_profit_name, worst_profit
+
+# 현재 보유 종목코드 list, [종목코드, 종목명, KO/US, 평균매수가] 반환
+def current_my_assets(access_token): 
+
+    # 현재 내가 보유하고 있는 종목 데이터 가져오기
+    my_assets = requests.get(
+        "https://openapi.tossinvest.com/api/v1/holdings",
+        headers={
+        "X-Tossinvest-Account": "1",
+        "Authorization": f"Bearer {access_token}"
+        },
+    ).json()['result']['items']
+
+    # 종목코드, 종목명, 최초매수일, KOUS, 평균매수가
+    my_assets_detail = pd.DataFrame([{
+    '종목코드' : i['symbol'],  
+    '종목명' : i['name'], 
+    'KOUS' : i['marketCountry'], 
+    '평균매수가' : float(i['averagePurchasePrice'])} for i in my_assets])
+
+    return list(my_assets_detail['종목코드']), my_assets_detail
+
+# 현재까지 거래한 모든 주식 매매 내역 불러오기
+def return_all_order_record(access_token):
+    cnt = 0
+    nextCursor = None
+    all_order_history = []
+
+    while True:
+        if cnt >= 1 and nextCursor == None:
+            break
+        time.sleep(0.1)
+        order_history = requests.get(
+            "https://openapi.tossinvest.com/api/v1/orders",
+            headers={
+            "X-Tossinvest-Account": "1",
+            "Authorization": f"Bearer {access_token}"
+            },
+            params={
+            "status": "CLOSED",
+            "limit": "100",
+            "cursor" : nextCursor
+            }
+        ).json()['result']
+
+        all_order_history += order_history['orders']
+        cnt += 1
+        nextCursor = order_history['nextCursor']
+
+    all_order_history = [[i['symbol'], 
+                        i['currency'],
+                        i['side'], 
+                        float(i['execution']['filledQuantity']),
+                        round(float(i['execution']['averageFilledPrice']),2), 
+                        round(float(i['execution']['filledAmount']),2),
+                        round(float(i['execution']['commission']),2), 
+                        round(float(i['execution']['tax']),2), 
+                        i['execution']['filledAt']] 
+        for i in all_order_history if i['status'] == 'FILLED']
+
+    all_order_history = pd.DataFrame(all_order_history, columns=['symbol','currency','side','filledQuantity', 'averageFilledPrice',
+                        'filledAmount', 'commission', 'tax', 'filledAt'])
+
+    numeric_cols = [
+    'filledQuantity', 'averageFilledPrice',
+    'filledAmount', 'commission', 'tax']
+
+    all_order_history[numeric_cols] = all_order_history[numeric_cols].apply(pd.to_numeric)
+    all_order_history['filledAt'] = pd.to_datetime(all_order_history['filledAt'])
+
+    return all_order_history
+
+# 손익률 계산 후 df 반환
+def return_trade_df(all_order_history, access_token, user_id):
+
+    # KST 타임존 설정
+    KST = timezone(timedelta(hours=9))
+    current_day = datetime.now(KST)
+
+    trade_df = []
+
+    # 그룹별로 주식 매매내역 확인
+    for group, group_data in all_order_history.groupby('symbol'):
+        group_data = group_data.sort_values(by='filledAt').reset_index(drop=True)
+
+        buy_date, sell_date = None, None  # 매수/매도 날짜
+        buy_price, sell_price = 0, 0      # 매수/매도 총금액
+        buy_cnt, sell_cnt = 0, 0          # 매수/매도 수량
+        commision = 0                      # 수수료 및 세금 합계
+
+        for idx, row in group_data.iterrows():
+            # 1. 매수 주문 처리
+            if row['side'] == 'BUY':
+                if buy_date is None:  # 첫 번째 매수일 기록
+                    buy_date = row['filledAt']
+                buy_price += row['filledAmount']
+                buy_cnt += row['filledQuantity']
+                commision += row['commission'] + row['tax']
+
+            # 2. 매도 주문 처리
+            elif row['side'] == 'SELL':
+                if buy_date is not None:  # 매수 내역이 존재하는 경우
+                    sell_date = row['filledAt']
+                    sell_price += row['filledAmount']
+                    sell_cnt += row['filledQuantity']
+                    commision += (row['commission'] + row['tax'])
+
+                    # 모든 수량을 매도했는지 확인 (완청)
+                    if buy_cnt > 0 and (buy_cnt - sell_cnt < 1e-4):
+                        profit_loss = sell_price - buy_price - commision
+                        profit_loss_percentage = (profit_loss / buy_price) * 100 if buy_price != 0 else 0
+
+                        trade_df.append({
+                            '종목코드': group,
+                            '통화': row['currency'],
+                            '종목명': find_stock_name(group, access_token),
+                            '매수일': buy_date,
+                            '매도일': sell_date,
+                            '보유기간': (sell_date - buy_date).days,
+                            '매도수량': sell_cnt,
+                            '손익금액': profit_loss,
+                            '손익률': round(profit_loss_percentage, 2)
+                        })
+
+                        # 완전 매도 후 변수 초기화
+                        buy_date = None
+                        sell_date = None
+                        buy_price, buy_cnt = 0, 0
+                        sell_price, sell_cnt = 0, 0
+                        commision = 0
+
+        # 3. 해당 종목의 모든 주문 내역 순회가 끝난 후 잔여 수량 확인
+        remaining_cnt = buy_cnt - sell_cnt
+        if remaining_cnt > 1e-4 and buy_date is not None:
+            last_row = group_data.iloc[-1]
+
+            trade_df.append({
+                '종목코드': group,
+                '통화': last_row['currency'],
+                '종목명': find_stock_name(group, access_token),
+                '매수일': buy_date,
+                '매도일': '-',
+                '보유기간': (current_day - buy_date).days,
+                '매도수량': 0,
+                '손익금액': 0,
+                '손익률': 0
+            })
+
+    trade_df = pd.DataFrame(trade_df)
+
+    if not trade_df.empty:
+        # 종목명 매핑
+        unique_symbols = trade_df['종목코드'].unique()
+        stock_map = {symbol: find_stock_name(symbol, access_token) for symbol in unique_symbols}
+        trade_df['종목명'] = trade_df['종목코드'].map(stock_map)
+
+        # 유저ID 추가
+        trade_df['유저ID'] = user_id
+
+        # '잔여수량' 컬럼을 포함하여 최종 출력
+        trade_df = trade_df[['유저ID', '종목코드', '통화', '종목명', '매수일', '매도일', '보유기간', '매도수량', '손익금액', '손익률']]
+
+        return trade_df
+
+# 현재 내가 보유하고 있는 주식 정보(current_prescription에 insert하기 위해)
+def return_my_portfolio(my_assets_detail, trade_df, user_id):
+    my_portfolio = pd.merge(my_assets_detail, trade_df[(trade_df['매도일'] == '-')][['종목코드','매수일']])
+    my_portfolio['유저ID'] = user_id
+    my_portfolio = my_portfolio[['유저ID','종목코드','종목명','매수일','KOUS','평균매수가']]
+    my_portfolio = my_portfolio.rename(columns={'매수일':'최초매수일'})
+    return my_portfolio
+
+# 신규 유저 가입 시 기존 거래 정보 및 현재 보유 주식 정보 저장
+def insert_new_user_order_info(access_token, user_id):
+    # 토스증권 API를 위한 토큰 발급
+    with engine.connect() as conn:
+        query = text("SELECT 유저ID FROM user_info WHERE 유저명 = :user_name")
+
+        result = conn.execute(query, {"user_name": 'aaa'})
+
+        user_id = result.fetchone()[0]
+
+    my_assets_symbol, my_assets_detail = current_my_assets(access_token)
+
+    # 현재까지 거래한 모든 주식 매매 내역 불러오기
+    all_order_history = return_all_order_record(access_token)
+
+    # 손익률 계산
+    trade_df = return_trade_df(all_order_history, access_token, user_id)
+
+    # 현재 보유 종목
+    my_portfolio = return_my_portfolio(my_assets_detail, trade_df, user_id)
+
+    # 현재 내 포트폴리오를 DB에 저장
+    mp_cols = ", ".join(my_portfolio.columns)
+    mp_params = ", ".join([f":{col}" for col in my_portfolio.columns])
+
+    portfolio_data = my_portfolio.to_dict(orient="records")
+
+    td_cols = ", ".join(trade_df.columns)
+    td_params = ", ".join([f":{col}" for col in trade_df.columns])
+
+    trade_df = trade_df[(~trade_df['종목코드'].isin(my_assets_symbol)) & (trade_df['매도일'] != '-')]
+    trade_df = trade_df.to_dict(orient="records")
+    
+    with engine.begin() as conn:
+        # 현재 보유하고 있는 주식 종목 for 최초매수일 계산 줄이기 위해
+        query1 = text(f"INSERT INTO current_prescription ({mp_cols}) VALUES ({mp_params})")
+        conn.execute(query1, portfolio_data)
+
+        query2 = text(f"INSERT INTO prescription_history ({td_cols}) VALUES ({td_params})")
+        conn.execute(query2, trade_df)
+
