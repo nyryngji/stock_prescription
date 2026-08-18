@@ -35,6 +35,56 @@ def first_page(request: Request):
         context={"request": request},
     )
 
+# 회원가입 페이지
+@app.get("/signup")
+def signup_page(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="signup.html",
+        context={"request": request}
+    )
+
+@app.post("/signup")
+def signup(
+    request: Request,
+    nickname: str = Form(...),
+    password: str = Form(...),
+    toss_api_key: str = Form(...),
+    toss_secret_key: str = Form(...)
+):
+    # access_token 생성
+    access_token = make_access_token(toss_api_key, toss_secret_key)
+    request.session["access_token"] = access_token
+
+    # 신규 가입자 계좌번호
+    account_number = account_info(access_token)
+
+    # 입력 정보 저장 & 기존 거래내역 저장하기
+    with engine.begin() as conn:
+        query = text("""
+            INSERT INTO user_info
+            (유저명, 비밀번호, 토스_api_key, 토스_api_secret_key, 가입일, 계좌번호)
+            VALUES (:nickname, :password, :api_key, :secret_key, :created_at, :account_number)
+        """)
+
+        conn.execute(query, {
+            "nickname": nickname,
+            "password": hash_password(password),
+            "api_key": encrypt(toss_api_key),
+            "secret_key": encrypt(toss_secret_key),
+            "created_at": datetime.now(),
+            "account_number": encrypt(account_number)
+        })
+
+        query2 = text("SELECT 유저ID FROM user_info WHERE 유저명 = :user_name")
+
+        user_id = conn.execute(query2, {"user_name": nickname}).fetchone()
+
+        if user_id:
+            insert_new_user_order_info(access_token, user_id)
+
+    return RedirectResponse(url="/login", status_code=303)
+
 # 로그인 페이지
 @app.get("/login")
 def login_page(request: Request):
@@ -73,48 +123,6 @@ def login(
     request.session["user_id"] = row.유저ID
 
     return RedirectResponse(url="/main", status_code=303)
-
-# 회원가입 페이지
-@app.get("/signup")
-def signup_page(request: Request):
-    return templates.TemplateResponse(
-        request=request,
-        name="signup.html",
-        context={"request": request}
-    )
-
-@app.post("/signup")
-def signup(
-    request: Request,
-    nickname: str = Form(...),
-    password: str = Form(...),
-    toss_api_key: str = Form(...),
-    toss_secret_key: str = Form(...)
-):
-    # access_token 생성
-    access_token = make_access_token(toss_api_key, toss_secret_key)
-    request.session["access_token"] = access_token
-
-    # 계좌번호 조회 후 저장
-    account_number = account_info(access_token)
-
-    with engine.begin() as conn:
-        query = text("""
-            INSERT INTO user_info
-            (유저명, 비밀번호, 토스_api_key, 토스_api_secret_key, 가입일, 계좌번호)
-            VALUES (:nickname, :password, :api_key, :secret_key, :created_at, :account_number)
-        """)
-
-        conn.execute(query, {
-            "nickname": nickname,
-            "password": hash_password(password),
-            "api_key": encrypt(toss_api_key),
-            "secret_key": encrypt(toss_secret_key),
-            "created_at": datetime.now(),
-            "account_number": encrypt(account_number)
-        })
-
-    return RedirectResponse(url="/login", status_code=303)
 
 # 메인 페이지 
 @app.get("/main")
@@ -208,7 +216,6 @@ def show_treat_record(request: Request):
             "graph_value" : graph_value
         },
     )
-
 
 @app.get("/logout")
 def logout_page(request: Request):

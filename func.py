@@ -8,6 +8,7 @@ import pandas as pd
 from datetime import datetime, timezone, timedelta, date
 import numpy as np
 from db import engine 
+import requests
 
 load_dotenv()
 
@@ -55,6 +56,31 @@ def return_exchange_rate(access_token):
     return exchange_rate
 
 exchange_rate = return_exchange_rate(access_token)
+
+config = {
+    # 기본 자금 설정 (원화 기준)
+    "user_id" : 1,
+    "capital": 1_000_000,
+    "total_portfolio_value": 5_000_000 + 1_000_000,  # 6_000_000
+    # 환율 적용 자금 설정 (단순 값 저장 시 return_exchange_rate 함수 호출 필요)
+    "capital_usd": round(
+        1_000_000 / exchange_rate, 2
+    ),
+    "total_portfolio_value_usd": round(
+        6_000_000 / exchange_rate, 2
+    ),
+    # 트레이딩 파라미터
+    "max_positions": 10,  # 최대 동시 보유 종목 수
+    "atr_mult": 2.0,  # ATR 트레일링 스탑 배수
+    "score_threshold": 10.0,  # 데이터 스케일 보정 점수
+    
+    # 리스크 자금 관리 설정
+    "risk_per_trade": 0.015,  # 1회 매매당 전체 자산의 최대 1.5% 손실 허용
+    "max_single_position_pct": 0.30,  # 단일 종목 자산의 최대 30% 초과 진입 금지
+    # 실전 마찰 비용 설정
+    "buy_cost_rate": 0.002,  # 매수 슬리피지(0.1%) + 수수료(0.1%)
+    "sell_cost_rate": 0.002,  # 매도 슬리피지(0.1%) + 수수료/거래세(0.1%)
+}
 
 # 거래대금 100억 이상 상위 50개 추출
 def return_amount_top50(access_token):
@@ -270,7 +296,7 @@ def trend_following_feature(candle_df):
         (candle_df["lowPrice"] - candle_df["prev_close"]).abs()
     ], axis=1).max(axis=1)
 
-    # ATR 14 (종목별)
+    # ATR 14 (종목별 변동성)
     candle_df["atr14"] = (
         candle_df.groupby("symbol")["tr"]
                 .transform(lambda x: x.rolling(14).mean())
@@ -392,22 +418,6 @@ def find_stock_name(symbol, access_token):
     )
     time.sleep(0.1)
     return stock_name.json()['result'][0]['name']
-
-# 장 추세 파악 -> true면 좋은거 / false는 장 안좋음
-def return_kospi_status(amount_top100_candle_df):
-    KODEX_SYMBOL = '069500'
-    current_date = datetime.now().strftime('%Y-%m-%d')
-
-    market_df = amount_top100_candle_df[amount_top100_candle_df["symbol"] == KODEX_SYMBOL].copy()
-
-    if not market_df.empty:
-        market_df["market_filter"] = market_df["closePrice"] >= market_df["ma20"]
-        market_status = market_df.set_index("timestamp")["market_filter"].to_dict()
-    else:
-        market_status = {}
-
-    is_market_bull = market_status[f'{current_date}T00:00:00.000+09:00']
-    return is_market_bull
 
 # 현재 보유 종목 정보 가져오기
 def my_assets_info(access_token, current_date, exchange_rate):
@@ -586,7 +596,7 @@ def return_bw_profit_info(trade_df):
 
     return best_profit_name, best_profit, worst_profit_name, worst_profit
 
-# 현재 보유 종목코드 list, [종목코드, 종목명, KO/US, 평균매수가] 반환
+# 현재 보유 종목코드 list, [종목코드, 종목명, KO/US, 평균매수가, 현재보유수량] 반환
 def current_my_assets(access_token): 
 
     # 현재 내가 보유하고 있는 종목 데이터 가져오기
@@ -598,14 +608,18 @@ def current_my_assets(access_token):
         },
     ).json()['result']['items']
 
-    # 종목코드, 종목명, 최초매수일, KOUS, 평균매수가
+    # 종목코드, 종목명, 최초매수일, KOUS, 평균매수가, 현재보유수량
     my_assets_detail = pd.DataFrame([{
     '종목코드' : i['symbol'],  
     '종목명' : i['name'], 
     'KOUS' : i['marketCountry'], 
-    '평균매수가' : float(i['averagePurchasePrice'])} for i in my_assets])
+    '평균매수가' : float(i['averagePurchasePrice']),
+    '실제매수가' : (float(i['marketValue']['purchaseAmount']) + float(i['cost']['commission'])) / float(i['quantity']),
+    '현재보유수량' : float(i['quantity'])} for i in my_assets])
 
-    return list(my_assets_detail['종목코드']), my_assets_detail
+    my_assets_symbol_list = list(my_assets_detail['종목코드'])
+
+    return my_assets_symbol_list, my_assets_detail
 
 # 현재까지 거래한 모든 주식 매매 내역 불러오기
 def return_all_order_record(access_token):
@@ -705,7 +719,7 @@ def return_trade_df(all_order_history, access_token, user_id):
                             '매도일': sell_date,
                             '보유기간': (sell_date - buy_date).days,
                             '매도수량': sell_cnt,
-                            '손익금액': profit_loss,
+                            '손익금액': round(profit_loss, 2),
                             '손익률': round(profit_loss_percentage, 2)
                         })
 
@@ -749,12 +763,109 @@ def return_trade_df(all_order_history, access_token, user_id):
 
         return trade_df
 
+# 매수 후 최고가 구하기
+def return_max_price(access_token, symbol, my_portfolio):
+    max_price = 0
+    first_buy_date_arrive = False
+
+    param ={
+            "symbol": f"{symbol}",
+            "interval": "1d",
+            "adjusted": "true"
+            }
+
+    while True:
+        candle_info = requests.get(
+            "https://openapi.tossinvest.com/api/v1/candles",
+            headers={
+            "Authorization": f"Bearer {access_token}"
+            },
+            params = param
+        ).json()['result']
+
+        time.sleep(0.1)
+
+        for i in candle_info['candles']:
+            first_buy_date = str(my_portfolio[my_portfolio['종목코드'] == f'{symbol}']['최초매수일'].iloc[0]).split(' ')[0]
+
+            if max_price < float(i['highPrice']):
+                max_price = float(i['highPrice'])
+
+            if first_buy_date in str(i['timestamp']):
+                first_buy_date_arrive = True
+                break
+
+        if first_buy_date_arrive == True:
+            break
+
+        param['before'] = candle_info['nextBefore']
+
+    return max_price
+
+# 손절가 구하기
+def return_stop_price(access_token, symbol, config, current_date):
+
+  candle_14day = requests.get(
+      "https://openapi.tossinvest.com/api/v1/candles",
+      headers={
+        "Authorization": f"Bearer {access_token}"
+      },
+      params={
+        "symbol": f"{symbol}",
+        "interval": "1d",
+        "count": "14",
+        "adjusted": "true",
+        "before": f"{current_date}T00:00:00+09:00"
+      }
+  ).json()['result']['candles']
+
+  candle_14day_df = pd.DataFrame(candle_14day).sort_values('timestamp').reset_index(drop=True)
+
+  candle_14day_df[candle_14day_df.columns[1:-1]] = candle_14day_df[candle_14day_df.columns[1:-1]].astype('float')
+
+  candle_14day_df["prev_close"] = candle_14day_df["closePrice"].shift(1)
+
+  tr_components = pd.concat([
+      candle_14day_df["highPrice"] - candle_14day_df["lowPrice"],
+      (candle_14day_df["highPrice"] - candle_14day_df["prev_close"]).abs(),
+      (candle_14day_df["lowPrice"] - candle_14day_df["prev_close"]).abs()
+  ], axis=1)
+
+  candle_14day_df["tr"] = tr_components.max(axis=1)
+
+  candle_14day_df["atr14"] = (
+      candle_14day_df["tr"]
+                  .transform(lambda x: x.rolling(14, min_periods=5).mean())
+  )
+
+  row = candle_14day_df.iloc[-1]
+
+  # 손절 금액
+  c_atr = round(row["atr14"],2) # 변동성(달러)
+  entry_p = row["closePrice"]
+
+  stop_distance = c_atr * config['atr_mult']
+  stop_price = round(entry_p - stop_distance, 2)
+
+  return float(stop_price)
+
 # 현재 내가 보유하고 있는 주식 정보(current_prescription에 insert하기 위해)
 def return_my_portfolio(my_assets_detail, trade_df, user_id):
     my_portfolio = pd.merge(my_assets_detail, trade_df[(trade_df['매도일'] == '-')][['종목코드','매수일']])
     my_portfolio['유저ID'] = user_id
-    my_portfolio = my_portfolio[['유저ID','종목코드','종목명','매수일','KOUS','평균매수가']]
     my_portfolio = my_portfolio.rename(columns={'매수일':'최초매수일'})
+
+    my_portfolio['진입후최고가'] = my_portfolio['종목코드'].apply(
+        lambda symbol: return_max_price(access_token, symbol, my_portfolio)
+    )
+
+    my_portfolio['손절가'] = my_portfolio['종목코드'].apply(
+        lambda symbol: return_stop_price(access_token, symbol, config, current_date)
+    )
+
+    my_portfolio = my_portfolio[['유저ID','종목코드','종목명','최초매수일','KOUS','평균매수가','실제매수가','현재보유수량','진입후최고가','손절가']]
+    my_portfolio['최종갱신일시'] = datetime.now()
+
     return my_portfolio
 
 # 신규 유저 가입 시 기존 거래 정보 및 현재 보유 주식 정보 저장
