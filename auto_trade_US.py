@@ -51,7 +51,7 @@ def return_us_top_symbol(access_token):
     return top_symbol
 
 # 추세추종을 위한 상위 종목의 52주 일봉 데이터 추출
-def return_candle_info(current_date, symbol_list, access_token):
+def return_candle_info(current_date, symbol_list, access_token, n_day=260):
     top50_candles = []
 
     # 한국 표준시(KST) 기준 오늘 00:00:00 시간 생성
@@ -60,7 +60,7 @@ def return_candle_info(current_date, symbol_list, access_token):
         before = f"{current_date}T00:00:00.000+09:00" 
         all_candles = []
 
-        while len(all_candles) < 300:
+        while len(all_candles) < n_day:
             res = requests.get(
                 "https://openapi.tossinvest.com/api/v1/candles",
                 headers={
@@ -100,7 +100,7 @@ def return_candle_info(current_date, symbol_list, access_token):
             time.sleep(0.1)
         
         # 5개 이상 쌓인 경우만 결과에 추가
-        if len(all_candles) >= 5:
+        if len(all_candles) >= 15:
             top50_candles.extend(all_candles)
 
     if not top50_candles:
@@ -367,10 +367,10 @@ def return_buy_price(access_token, symbol):
 
   return float(buy_price)
 
-# 
+# 매수 함수
 def buy_func(access_token, daily_candle_df, buy_stock_symbol, config):
     will_buy = daily_candle_df[daily_candle_df['symbol'].isin(buy_stock_symbol)]
-
+    trade_info_list = []
     for idx, row in will_buy.iterrows():
         c_atr = round(row["atr14"],2) # 변동성(달러)
         entry_p = row["closePrice"] # 종가
@@ -404,8 +404,8 @@ def buy_func(access_token, daily_candle_df, buy_stock_symbol, config):
                         (유저ID, 종목코드, 통화, 종목명, 거래유형, 거래일, 거래단가, 실제투자금액, 거래수량, 수수료)
                         VALUES (:유저ID, :종목코드, :통화, :종목명, :거래유형, :거래일, :거래단가, :실제투자금액, :거래수량, :수수료)
                     """)
-            
-                    conn.execute(query, {
+
+                    trade_info = {
                         "유저ID" : config['user_id'],
                         "종목코드" : row['symbol'],
                         "통화" : 'USD',
@@ -416,14 +416,19 @@ def buy_func(access_token, daily_candle_df, buy_stock_symbol, config):
                         "실제투자금액" : target_invest_amount,
                         "거래수량" : shares,
                         "수수료" : target_invest_amount * 0.001 if target_invest_amount > 10 else 0,
-                    })
+                    }
+            
+                    conn.execute(query, trade_info)
+                    trade_info_list.append(trade_info)
+
+    return trade_info_list
 
 # 매수 최종 단계
-def buy_all_phase(config, access_token, current_date):
+def buy_all_phase(config, access_token, current_date, n_day):
     us_top_symbol = return_us_top_symbol(access_token)
     my_assets_symbol, _ = current_my_assets(access_token) 
 
-    amount_us_top50_candle_df = return_candle_info(current_date, us_top_symbol, access_token)
+    amount_us_top50_candle_df = return_candle_info(current_date, us_top_symbol, access_token, n_day)
     amount_us_top50_candle_df = trend_following_feature(amount_us_top50_candle_df)
 
     config["open_slots"] = config['max_positions'] - len(my_assets_symbol)
@@ -448,17 +453,18 @@ def buy_all_phase(config, access_token, current_date):
     buy_stock_symbol = choose_buy_stock(config, my_assets_cnt, daily_candle_df, is_market_bull)
     buy_stock_symbol = buy_stock_symbol[:config['open_slots']]
 
-    buy_func(access_token, daily_candle_df, buy_stock_symbol, config)
+    trade_info_list = buy_func(access_token, daily_candle_df, buy_stock_symbol, config)
+    return trade_info_list
 
 # 매도 최종 단계 - VOO나 배당주 같은 장투용은 제외
-def sell_all_phase(access_token, config, current_date, user_id):
+def sell_all_phase(access_token, config, current_date, user_id, n_day):
     us_top_symbol = return_us_top_symbol(access_token)
     my_assets_symbol, _ = current_my_assets(access_token) 
 
-    amount_us_top50_candle_df = return_candle_info(current_date, us_top_symbol, access_token)
+    amount_us_top50_candle_df = return_candle_info(current_date, us_top_symbol, access_token, n_day)
     amount_us_top50_candle_df = trend_following_feature(amount_us_top50_candle_df)
 
-    my_assets_candle_df = return_candle_info(current_date, my_assets_symbol, access_token)
+    my_assets_candle_df = return_candle_info(current_date, my_assets_symbol, access_token, n_day)
     my_assets_candle_df = trend_following_feature(my_assets_candle_df)
 
     config["open_slots"] = config['max_positions'] - len(my_assets_symbol)

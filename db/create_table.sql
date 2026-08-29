@@ -54,21 +54,7 @@ create table buy_trade_log
     종목코드 varchar(100),
     통화 varchar(20),
     거래유형 varchar(20),
-    거래일 date,
-    거래단가 float,
-    실제투자금액 float,
-    거래수량 float,
-    수수료 float
-);
-
-create table sell_trade_log  
-(
-    매도기록ID int IDENTITY(1,1) primary key,
-    유저ID int, 
-    종목코드 varchar(100),
-    통화 varchar(20),
-    거래유형 varchar(20),
-    거래일 date,
+    거래일 datetime,
     거래단가 float,
     실제투자금액 float,
     거래수량 float,
@@ -93,3 +79,23 @@ create table sell_trade_log
     수익률 float,
     매도사유 varchar(500)
 );
+
+-- 주식 종목 기본 정보 
+create table stock_candle_info  
+(   
+    주식캔들정보ID int IDENTITY(1,1) primary key,
+    거래일시 datetime,
+    시가 float,
+    고가 float,
+    저가 float,
+    종가 float,
+    거래량 int,
+    통화 varchar(10),
+    종목코드 varchar(50)
+);
+
+CREATE INDEX candle_info_idx
+ON stock_candle_info (거래일시, 종목코드);
+
+ALTER TABLE stock_candle_info
+ADD CONSTRAINT UQ_stock_candle_info UNIQUE (거래일시, 종목코드);
