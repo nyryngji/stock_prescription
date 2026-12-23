@@ -23,8 +23,6 @@ app = FastAPI()
 templates = Jinja2Templates(directory="templates")
 
 app.add_middleware(SessionMiddleware, secret_key="212rgsdjfjkdsg", max_age=60 * 60 * 24)
-
-
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 @app.get("/")
@@ -35,7 +33,11 @@ def first_page(request: Request):
         context={"request": request},
     )
 
-# 회원가입 페이지
+# 1. 회원가입 페이지
+# 1-1) 회원가입 시 입력받은 ID, 비밀번호, API 키, API 시크릿 키 DB에 저장
+# 1-2) 거래 파라미터 저장하기
+# 1-3) 다시 처음 화면으로 복귀
+
 @app.get("/signup")
 def signup_page(request: Request):
     return templates.TemplateResponse(
@@ -47,14 +49,26 @@ def signup_page(request: Request):
 @app.post("/signup")
 def signup(
     request: Request,
-    nickname: str = Form(...),
+    user_name: str = Form(...),
     password: str = Form(...),
     toss_api_key: str = Form(...),
-    toss_secret_key: str = Form(...)
+    toss_secret_key: str = Form(...),
+    kr_max_positions: int = Form(...),
+    kr_max_position_weight: float = Form(...),
+    kr_max_loss_per_trade: float = Form(...),
+    kr_atr_multiplier: float = Form(...),
+    kr_min_entry_score: float = Form(...),
+    
+    us_max_positions: int = Form(...),
+    us_max_position_weight: float = Form(...),
+    us_max_loss_per_trade: float = Form(...),
+    us_atr_multiplier: float = Form(...),
+    us_min_entry_score: float = Form(...)
 ):
     # access_token 생성
     access_token = make_access_token(toss_api_key, toss_secret_key)
     request.session["access_token"] = access_token
+    print("access_token : ", access_token)
 
     # 신규 가입자 계좌번호
     account_number = account_info(access_token)
@@ -63,25 +77,50 @@ def signup(
     with engine.begin() as conn:
         query = text("""
             INSERT INTO user_info
-            (유저명, 비밀번호, 토스_api_key, 토스_api_secret_key, 가입일, 계좌번호)
-            VALUES (:nickname, :password, :api_key, :secret_key, :created_at, :account_number)
+            (유저명, 비밀번호, api_key, api_secret_key, 가입일, 계좌번호)
+            OUTPUT INSERTED.유저ID
+            VALUES (:user_name, :password, :api_key, :secret_key, :created_at, :account_number)
         """)
 
-        conn.execute(query, {
-            "nickname": nickname,
+        user_id = conn.execute(query, {
+            "user_name": user_name,
             "password": hash_password(password),
             "api_key": encrypt(toss_api_key),
             "secret_key": encrypt(toss_secret_key),
             "created_at": datetime.now(),
             "account_number": encrypt(account_number)
-        })
+        }).scalar_one()
 
-        query2 = text("SELECT 유저ID FROM user_info WHERE 유저명 = :user_name")
+        config_query = text("""
+            INSERT INTO user_trade_config
+            (유저ID, market_type, max_positions, max_single_position_pct,
+             risk_per_trade_pct, atr_multiplier, score_threshold)
+            VALUES (:user_id, :market_type, :max_positions, :max_position_pct,
+                    :risk_per_trade_pct, :atr_multiplier, :score_threshold)
+        """)
 
-        user_id = conn.execute(query2, {"user_name": nickname}).fetchone()
+        for market_type, max_positions, max_position_pct, risk_per_trade_pct, atr_multiplier, score_threshold in (
+            (
+                "KR", kr_max_positions, kr_max_position_weight,
+                kr_max_loss_per_trade, kr_atr_multiplier, kr_min_entry_score
+            ),
+            (
+                "US", us_max_positions, us_max_position_weight,
+                us_max_loss_per_trade, us_atr_multiplier, us_min_entry_score
+            ),
+        ):
+            conn.execute(config_query, {
+                "user_id": user_id,
+                "market_type": market_type,
+                "max_positions": max_positions,
+                "max_position_pct": max_position_pct,
+                "risk_per_trade_pct": risk_per_trade_pct,
+                "atr_multiplier": atr_multiplier,
+                "score_threshold": score_threshold,
+            })
 
-        if user_id:
-            insert_new_user_order_info(access_token, user_id)
+    print("함수 시행 : insert_new_user_order_info")
+    insert_new_user_order_info(access_token, user_id)
 
     return RedirectResponse(url="/login", status_code=303)
 
@@ -119,7 +158,7 @@ def login(
     # AES로 저장한 정보 복호화
     request.session["user_name"] = row.유저명
     request.session["account_no"] = decrypt(row.계좌번호)
-    request.session["access_token"] = make_access_token(decrypt(row.토스_api_key), decrypt(row.토스_api_secret_key))
+    request.session["access_token"] = make_access_token(decrypt(row.API_KEY), decrypt(row.API_SECRET_KEY))
     request.session["user_id"] = row.유저ID
 
     return RedirectResponse(url="/main", status_code=303)

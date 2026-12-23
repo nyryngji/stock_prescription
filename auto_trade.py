@@ -1,0 +1,688 @@
+"""
+미국주식 추세추종 자동매매 (토스증권 Open API)
+
+  python auto_trade.py check        # 조회만 (DB 변경 X, 주문 X)
+  python auto_trade.py sync         # 캔들 DB 갱신 (신규 추가 / 제외 종목 삭제)
+  python auto_trade.py once         # 1회 실행 (모의: 주문 X)
+  python auto_trade.py run          # 상시 실행 (모의)
+  python auto_trade.py run --live   # 실제 주문
+
+노트북/REPL:
+  import auto_trade as at
+  at.set_user(로그인한_user_id)
+  at.check()
+  at.load_signals().sort_values("daily_score", ascending=False).head(20)
+
+user_id 는 로그인한 사용자 값을 받습니다.
+  터미널: python auto_trade.py check --user=8
+  코드  : at.set_user(로그인한_user_id)
+
+.env : api_key, secret_key, ACCOUNT_SEQ(선택)
+"""
+import json
+import math
+import os
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import requests
+from dotenv import load_dotenv
+from sqlalchemy import text
+
+from db import engine
+
+load_dotenv()
+
+BASE_URL = "https://openapi.tossinvest.com"
+KST = timezone(timedelta(hours=9))
+
+CONFIG = {
+    "user_id": None,                  # 로그인한 사용자 (set_user 로 지정)
+    "max_capital_usd": 1000,          # 봇이 운용할 최대 금액
+    "max_positions": 20,
+    "atr_mult": 3.0,
+    "score_threshold": 80,
+    "risk_per_trade": 0.10,           # 1회 허용 손실: 총자산의 10%
+    "max_single_position_pct": 0.05,  # 종목당 최대 비중: 5%
+    "min_trading_amount": 10 ** 10,   # 랭킹 거래대금 하한 (API 응답 통화 기준)
+    "n_day": 260,
+    "intraday_stop": True,            # 장중 현재가가 손절가 아래면 즉시 매도
+    "poll_seconds": 30,
+}
+
+LIVE = False          # --live 또는 auto_trade.LIVE = True
+_token = None
+_account_seq = None
+_dry_done = set()     # 모의 실행에서 같은 작업 반복 방지
+_keys = None          # 사용자별 (api_key, secret_key). 없으면 .env 사용
+_sessions = {}
+_synced = None        # 캔들 동기화를 마친 기준일 (전 사용자 공통)
+DEFAULTS = dict(CONFIG)
+
+CANDLE_COLS = ["거래일시", "시가", "고가", "저가", "종가", "거래량", "통화", "종목코드"]
+
+
+def log(msg):
+    print(f"[{datetime.now(KST):%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+def set_user(user_id, api_key=None, secret_key=None, config=None):
+    """사용자 전환. 토큰·계좌·실행 기록은 사용자별로 따로 보관."""
+    global _token, _account_seq, _dry_done, _keys
+    uid = int(user_id)
+    if CONFIG["user_id"] is not None:  # 이전 사용자 상태 저장
+        _sessions[CONFIG["user_id"]] = (_token, _account_seq, _dry_done, _keys)
+    token, account_seq, done, old_keys = _sessions.get(uid, (None, None, set(), None))
+    _keys = (api_key, secret_key) if api_key and secret_key else None
+    if old_keys != _keys:  # API 키가 바뀌면 다시 인증
+        token = account_seq = None
+    _token, _account_seq, _dry_done = token, account_seq, done
+    CONFIG.clear()
+    CONFIG.update(DEFAULTS)
+    CONFIG.update(config or {})
+    CONFIG["user_id"] = uid
+
+
+def current_user():
+    if CONFIG["user_id"] is None:
+        raise RuntimeError("로그인 사용자가 없습니다. set_user(user_id) 를 먼저 호출하세요.")
+    return CONFIG["user_id"]
+
+
+# ───────────────────────── API ─────────────────────────
+def make_access_token():
+    key, secret = _keys or (os.getenv("api_key"), os.getenv("secret_key"))
+    res = requests.post(
+        f"{BASE_URL}/oauth2/token",
+        data={"grant_type": "client_credentials",
+              "client_id": key,
+              "client_secret": secret},
+        timeout=10,
+    )
+    res.raise_for_status()
+    return res.json()["access_token"]
+
+
+def api(method, path, account=False, **kwargs):
+    """토큰 만료(401)와 호출 한도(429)만 재시도. 그 외 오류는 예외."""
+    global _token
+    for attempt in range(5):
+        if _token is None:
+            _token = make_access_token()
+        headers = {"Authorization": f"Bearer {_token}"}
+        if account:
+            headers["X-Tossinvest-Account"] = str(get_account_seq())
+        res = requests.request(method, BASE_URL + path, headers=headers, timeout=10, **kwargs)
+        if res.status_code == 401:
+            _token = None
+        elif res.status_code == 429:
+            time.sleep(float(res.headers.get("Retry-After", 2 ** attempt)))
+        elif not res.ok:
+            raise RuntimeError(f"{method} {path} -> {res.status_code} {res.text[:300]}")
+        else:
+            return res.json()["result"]
+    raise RuntimeError(f"{method} {path} 재시도 초과")
+
+
+def get_account_seq():
+    global _account_seq
+    if _account_seq is None:
+        _account_seq = (None if _keys else os.getenv("ACCOUNT_SEQ")) or next(
+            a["accountSeq"] for a in api("GET", "/api/v1/accounts")
+            if a["accountType"] == "BROKERAGE")
+    return _account_seq
+
+
+def get_prices(symbols):
+    if not symbols:
+        return {}
+    res = api("GET", "/api/v1/prices", params={"symbols": ",".join(symbols)})
+    return {r["symbol"]: float(r["lastPrice"]) for r in res}
+
+
+def find_stock_name(symbol):
+    return api("GET", "/api/v1/stocks", params={"symbols": symbol})[0]["name"]
+
+
+def market_info():
+    """(직전 마감 거래일, 현재/당일 거래일, 정규장 시작, 정규장 종료)"""
+    cal = api("GET", "/api/v1/market-calendar/US")
+    today, session = cal["today"], cal["today"]["regularMarket"]
+    today_date = pd.Timestamp(today["date"]).date()
+    prev_date = pd.Timestamp(cal["previousBusinessDay"]["date"]).date()
+    if not session:
+        return prev_date, today_date, None, None
+    start = datetime.fromisoformat(session["startTime"])
+    end = datetime.fromisoformat(session["endTime"])
+    last_closed = today_date if datetime.now(KST) > end else prev_date
+    return last_closed, today_date, start, end
+
+
+# ─────────────────────── 데이터 동기화 ───────────────────────
+def return_us_top_symbol(period="1d"):
+    res = api("GET", "/api/v1/rankings", params={
+        "type": "MARKET_TRADING_AMOUNT", "marketCountry": "US",
+        "duration": period, "excludeInvestmentCaution": "false", "count": 100})
+    return [r["symbol"] for r in res["rankings"]
+            if float(r["tradingAmount"]) > CONFIG["min_trading_amount"]]
+
+
+def return_candle_info(symbol, last_closed, n_day):
+    """last_closed 까지의 마감된 일봉 n_day개 (진행 중인 봉 제외)"""
+    rows, before = {}, None
+    while len(rows) < n_day:
+        params = {"symbol": symbol, "interval": "1d", "count": 200, "adjusted": "true"}
+        if before:
+            params["before"] = before
+        res = api("GET", "/api/v1/candles", params=params)
+        for c in res["candles"]:
+            day = pd.Timestamp(c["timestamp"][:10])
+            if day.date() <= last_closed:
+                rows[day] = [day.to_pydatetime(), float(c["openPrice"]), float(c["highPrice"]),
+                             float(c["lowPrice"]), float(c["closePrice"]), float(c["volume"]),
+                             c["currency"], symbol]
+        nxt = res.get("nextBefore")
+        if not res["candles"] or not nxt or nxt == before:
+            break
+        before = nxt
+        time.sleep(0.07)
+    data = [rows[d] for d in sorted(rows, reverse=True)[:n_day]]
+    return pd.DataFrame(data[::-1], columns=CANDLE_COLS)
+
+
+def get_holdings():
+    """봇이 DB에 기록한 보유 종목"""
+    with engine.begin() as conn:
+        rows = conn.execute(text("SELECT * FROM current_prescription WHERE 유저ID = :u"),
+                            {"u": current_user()}).mappings().fetchall()
+    return {r["종목코드"]: dict(r) for r in rows}
+
+
+def sync_candles(preview=False):
+    """
+    stock_candle_info 를 (전일 거래대금 상위 + SPY + 보유종목)에 맞춥니다.
+      DB에 없음 -> 추가 / 날짜가 뒤처짐 -> 다시 받아 교체(액면분할 반영) / 대상 아님 -> 삭제
+    보유 종목(current_prescription)은 여기서 삭제하지 않습니다.
+    """
+    last_closed = market_info()[0]
+    top = return_us_top_symbol("1d")
+    if len(top) < 5:
+        raise RuntimeError(f"랭킹 결과가 {len(top)}개뿐이라 동기화를 중단합니다 (삭제 방지)")
+    with engine.begin() as conn:  # 다른 사용자의 보유 종목도 삭제하면 안 되므로 전체 조회
+        held = set(conn.execute(text("SELECT DISTINCT 종목코드 FROM current_prescription")).scalars())
+    targets = set(top) | held | {"SPY"}
+
+    with engine.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT 종목코드, MAX(거래일시) AS d, COUNT(*) AS n FROM stock_candle_info GROUP BY 종목코드"
+        )).fetchall()
+    in_db = {r[0]: (pd.Timestamp(str(r[1])[:10]).date(), r[2]) for r in rows}
+
+    add = sorted(targets - set(in_db))
+    update = sorted(s for s in targets & set(in_db) if in_db[s][0] < last_closed)
+    delete = sorted(set(in_db) - targets)
+    log(f"기준일 {last_closed} | 추가 {len(add)} / 갱신 {len(update)} / 삭제 {len(delete)}")
+    if preview:
+        print(" 추가:", add, "\n 갱신:", update, "\n 삭제:", delete)
+        return
+
+    delete_q = text("DELETE FROM stock_candle_info WHERE 종목코드 = :s")
+    insert_q = text(f"INSERT INTO stock_candle_info ({', '.join(CANDLE_COLS)}) "
+                    f"VALUES ({', '.join(':' + c for c in CANDLE_COLS)})")
+    for symbol in add + update:
+        try:
+            df = return_candle_info(symbol, last_closed, CONFIG["n_day"])
+        except Exception as e:  # 한 종목 실패 시 기존 데이터 유지
+            log(f"{symbol} 캔들 조회 실패: {e}")
+            continue
+        # 상장 기간이 짧은 종목은 제외 (보유 종목은 예외)
+        if df.empty or (len(df) < CONFIG["n_day"] and symbol not in held):
+            continue
+        with engine.begin() as conn:
+            conn.execute(delete_q, {"s": symbol})
+            conn.execute(insert_q, [{**r, "거래일시": r["거래일시"].to_pydatetime()}
+                                    for r in df.to_dict("records")])
+    with engine.begin() as conn:
+        for symbol in delete:
+            conn.execute(delete_q, {"s": symbol})
+    log("캔들 동기화 완료")
+
+
+# ─────────────────────── 지표 / 신호 ───────────────────────
+def trend_following_feature(candle_df):
+    df = candle_df.sort_values(["종목코드", "거래일시"]).reset_index(drop=True)
+    g = df.groupby("종목코드")
+
+    for n in (20, 60, 120):
+        df[f"ma{n}"] = g["종가"].transform(lambda x: x.rolling(n).mean())
+    df["ma_alignment"] = ((df.ma20 > df.ma60) & (df.ma60 > df.ma120)).astype(int)
+
+    df["highest20"] = g["고가"].transform(lambda x: x.rolling(20).max().shift(1))
+    df["highest252"] = g["고가"].transform(lambda x: x.rolling(252).max().shift(1))
+    df["volume_ma20"] = g["거래량"].transform(lambda x: x.rolling(20).mean().shift(1))
+    df["volume_ratio"] = df["거래량"] / df["volume_ma20"]
+
+    for n in (20, 60, 120):
+        df[f"roc{n}"] = g["종가"].pct_change(n, fill_method=None)
+    df["absolute_momentum20"] = (df.roc20 > 0).astype(int)
+    df["absolute_momentum60"] = (df.roc60 > 0).astype(int)
+    df["near_high_ratio"] = df["종가"] / df["highest252"]
+    df["new_high"] = (df["고가"] >= df["highest252"]).astype(int)
+
+    df["prev_close"] = g["종가"].shift(1)
+    df["tr"] = pd.concat([df["고가"] - df["저가"],
+                          (df["고가"] - df.prev_close).abs(),
+                          (df["저가"] - df.prev_close).abs()], axis=1).max(axis=1)
+    df["atr14"] = df.groupby("종목코드")["tr"].transform(lambda x: x.rolling(14).mean())
+    df["atr_ratio"] = df["atr14"] / df["종가"]
+    df["drawdown"] = df["near_high_ratio"] - 1
+
+    delta = g["종가"].diff()
+    ewm = lambda x: x.ewm(alpha=1 / 14, adjust=False).mean()
+    gain = delta.clip(lower=0).groupby(df["종목코드"]).transform(ewm)
+    loss = (-delta.clip(upper=0)).groupby(df["종목코드"]).transform(ewm)
+    df["rsi14"] = 100 - 100 / (1 + gain / loss)
+    df["disparity20"] = df["종가"] / df["ma20"] * 100
+    df["is_continuous_down_3d"] = (
+        (df["종가"] < df.prev_close) & (df.prev_close < g["종가"].shift(2))).astype(int)
+
+    for col in ["roc20", "roc60", "roc120", "absolute_momentum20", "absolute_momentum60",
+                "near_high_ratio", "volume_ratio", "atr_ratio", "drawdown"]:
+        df[col + "_rank"] = df.groupby("거래일시")[col].rank(pct=True)
+    df["atr_ratio_rank"] = 1 - df["atr_ratio_rank"]
+    df["rsi_score"] = (1 - (df.rsi14.fillna(62) - 62).abs() / 62).clip(0, 1)
+
+    momentum = (0.10 * df.roc20_rank + 0.20 * df.roc60_rank + 0.30 * df.roc120_rank
+                + 0.15 * df.absolute_momentum20_rank + 0.15 * df.absolute_momentum60_rank
+                + 0.10 * df.near_high_ratio_rank)
+    quality = (0.35 * df.volume_ratio_rank + 0.30 * df.atr_ratio_rank
+               + 0.20 * df.drawdown_rank + 0.15 * df.rsi_score)
+    df["daily_score"] = (0.70 * momentum + 0.30 * quality) * 100 + df.ma_alignment * 10
+
+    return df[df["거래일시"] == df["거래일시"].max()].reset_index(drop=True)
+
+
+def load_signals():
+    with engine.begin() as conn:
+        rows = conn.execute(text("SELECT * FROM stock_candle_info")).mappings().fetchall()
+    df = pd.DataFrame(rows)
+    if df.empty:
+        raise RuntimeError("캔들 DB가 비어 있습니다. 먼저 sync 를 실행하세요.")
+    df["거래일시"] = pd.to_datetime(df["거래일시"].astype(str).str[:10])
+    num = ["시가", "고가", "저가", "종가", "거래량"]
+    df[num] = df[num].astype(float)
+    return trend_following_feature(df.drop_duplicates(["종목코드", "거래일시"]))
+
+
+def return_spy_status(daily):
+    spy = daily[daily["종목코드"] == "SPY"]
+    return bool(len(spy) and spy["종가"].iloc[0] >= spy["ma20"].iloc[0])
+
+
+def choose_buy_stock(daily, open_slots):
+    if open_slots <= 0 or not return_spy_status(daily):
+        return []
+    universe = daily[((daily["거래량"] > 10 ** 7) | (daily.ma_alignment == 1))
+                     & (daily["종목코드"] != "SPY")]
+    picks = []
+    for _, r in universe.iterrows():
+        upper_shadow = (r["고가"] - r["종가"]) / r["종가"]
+        daily_return = (r["종가"] - r.prev_close) / r.prev_close if r.prev_close > 0 else 0
+        if upper_shadow > 0.03 or daily_return > 0.15:
+            continue
+        m = sum([r.roc20 > 0.05, r.volume_ratio > 2, r.disparity20 <= 104,
+                 r.new_high == 1, r.ma_alignment == 1])
+        if m >= 4 or (m >= 3 and r.daily_score >= CONFIG["score_threshold"]):
+            picks.append((r.daily_score, r["종목코드"]))
+    return [s for _, s in sorted(picks, reverse=True)][:open_slots]
+
+
+def evaluate_sell(pos, row, data_date):
+    """일봉 기준 매도 판정 -> (사유 목록, 새 손절가, 진입후최고가)"""
+    entry = float(pos["평균매수가"])
+    stop = float(pos["손절가"])
+    highest = float(pos["진입후최고가"])
+    if data_date >= pd.Timestamp(pos["최초매수일"]).date():  # 매수 전 고가는 반영 X
+        highest = max(highest, float(row["고가"]))
+    close, ret = float(row["종가"]), (float(row["종가"]) - entry) / entry
+
+    if not math.isnan(row["atr14"]):
+        stop = max(stop, highest - float(row["atr14"]) * CONFIG["atr_mult"])
+    if ret >= 0.15:
+        stop = max(stop, entry * 1.02)
+
+    below_ma20 = close < row["ma20"]
+    reasons = []
+    if close < stop:
+        reasons.append("트레일링/익절스탑" if ret > 0 else "ATR손절")
+    if ret <= -0.07 and row["거래량"] >= row["volume_ma20"] * 1.5:
+        reasons.append("대량음봉손절")
+    if ret >= 0.30 and close < highest * 0.93:
+        reasons.append("+30%목표익절")
+    if below_ma20 and row["is_continuous_down_3d"] == 1:
+        reasons.append("20일선이탈+3일하락")
+    if below_ma20 and row["daily_score"] < CONFIG["score_threshold"]:
+        reasons.append("20일선이탈+저점수")
+    return reasons, float(round(stop, 2)), float(highest)
+
+
+# ─────────────────────── 주문 / 기록 ───────────────────────
+def _state_path():
+    return Path(__file__).with_name(f"auto_trade_state_{current_user()}.json")
+
+
+def load_state():
+    p = _state_path()
+    if p.exists():
+        return json.loads(p.read_text(encoding="utf-8"))
+    return {"pending": {}, "sell_day": None, "buy_day": None, "tried": []}
+
+
+def save_state(state):
+    tmp = _state_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, default=str), encoding="utf-8")
+    tmp.replace(_state_path())
+
+
+def place_order(symbol, side, meta, state, amount=None, qty=None):
+    """시장가 주문. 매수는 금액(USD), 매도는 수량 기준."""
+    what = f"${amount:.2f}" if side == "BUY" else f"{qty}주"
+    if not LIVE:
+        log(f"[모의] {side} {symbol} {what} {meta.get('reason', '')}")
+        return
+    cid = f"{CONFIG['user_id']}-{datetime.now(KST):%y%m%d%H%M%S}-{side[0]}-{symbol}"
+    cid = cid.replace(".", "_")[:36]
+    body = {"clientOrderId": cid, "symbol": symbol, "side": side, "orderType": "MARKET"}
+    if side == "BUY":
+        body["orderAmount"] = f"{amount:.2f}"
+    else:
+        body["quantity"] = f"{qty:.6f}".rstrip("0").rstrip(".")
+
+    # 전송 전에 먼저 기록: 응답을 못 받아도 같은 종목을 중복 주문하지 않음
+    state["pending"][symbol] = {"side": side, "order_id": None, **meta}
+    save_state(state)
+    try:
+        res = api("POST", "/api/v1/orders", account=True, json=body)
+    except RuntimeError as e:
+        if "-> 4" in str(e) and "-> 409" not in str(e):  # 명확한 거절
+            state["pending"].pop(symbol)
+            save_state(state)
+        log(f"{side} {symbol} 주문 실패: {e}")
+        return
+    state["pending"][symbol]["order_id"] = res["orderId"]
+    save_state(state)
+    log(f"{side} {symbol} {what} 주문 접수")
+    time.sleep(2)
+    reconcile(state)
+
+
+def reconcile(state):
+    """접수한 주문의 체결 결과를 DB에 반영"""
+    for symbol, p in list(state["pending"].items()):
+        if not p["order_id"]:
+            log(f"⚠ {symbol} 주문 결과 불명. 토스 앱에서 확인 후 {_state_path().name} 에서 제거하세요.")
+            continue
+        order = api("GET", f"/api/v1/orders/{p['order_id']}", account=True)
+        if order["status"] not in ("FILLED", "CANCELED", "REJECTED"):
+            continue
+        ex = order["execution"]
+        qty = float(ex["filledQuantity"] or 0)
+        if qty > 0:
+            price = float(ex["averageFilledPrice"])
+            fee = float(ex["commission"] or 0) + float(ex["tax"] or 0)
+            (record_buy if p["side"] == "BUY" else record_sell)(symbol, qty, price, fee, p)
+            log(f"체결 {p['side']} {symbol} {qty}주 @ {price}")
+        else:
+            log(f"{symbol} 체결 없음 ({order['status']})")
+        state["pending"].pop(symbol)
+        save_state(state)
+
+
+def record_buy(symbol, qty, price, fee, meta):
+    uid, day = CONFIG["user_id"], pd.Timestamp(meta["day"]).date()
+    old = get_holdings().get(symbol)
+    name = None if old else find_stock_name(symbol)
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO buy_trade_log
+            (유저ID, 종목코드, 통화, 거래유형, 거래일, 거래단가, 실제투자금액, 거래수량, 수수료)
+            VALUES (:u, :s, 'USD', 'BUY', :d, :p, :amt, :q, :fee)"""),
+            {"u": uid, "s": symbol, "d": day, "p": price, "amt": price * qty, "q": qty, "fee": fee})
+        if old:
+            old_qty = float(old["현재보유수량"])
+            total = old_qty + qty
+            conn.execute(text("""
+                UPDATE current_prescription
+                SET 현재보유수량 = :q, 평균매수가 = :avg, 실제매수가 = :real, 최종갱신일시 = :d
+                WHERE 유저ID = :u AND 종목코드 = :s"""),
+                {"q": total, "d": day, "u": uid, "s": symbol,
+                 "avg": (float(old["평균매수가"]) * old_qty + price * qty) / total,
+                 "real": (float(old["실제매수가"]) * old_qty + price * qty) / total})
+        else:
+            conn.execute(text("""
+                INSERT INTO current_prescription
+                (유저ID, 종목코드, 종목명, 최초매수일, KOUS, 평균매수가, 실제매수가,
+                 현재보유수량, 진입후최고가, 손절가, 최종갱신일시)
+                VALUES (:u, :s, :name, :d, 'USD', :p, :p, :q, :p, :stop, :d)"""),
+                {"u": uid, "s": symbol, "name": name, "d": day, "p": price, "q": qty,
+                 "stop": round(price - meta["atr"] * CONFIG["atr_mult"], 2)})
+
+
+def record_sell(symbol, qty, price, fee, meta):
+    uid, day = CONFIG["user_id"], pd.Timestamp(meta["day"]).date()
+    pos = get_holdings()[symbol]
+    entry, real = float(pos["평균매수가"]), float(pos["실제매수가"])
+    bought = pd.Timestamp(pos["최초매수일"]).date()
+    cost = real * qty
+    profit = (price - real) * qty - fee
+    left = float(pos["현재보유수량"]) - qty
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO sell_trade_log
+            (유저ID, 종목코드, 통화, 매수일자, 매도일자, 보유일수, 기준매수가, 실전매수가,
+             기준매도가, 실전매도가, 투자금액, 손익금액, 수익률, 매도사유)
+            VALUES (:u, :s, 'USD', :bought, :d, :days, :entry, :real, :ref, :p,
+             :cost, :profit, :ret, :reason)"""),
+            {"u": uid, "s": symbol, "bought": bought, "d": day, "days": (day - bought).days,
+             "entry": entry, "real": real, "ref": meta["ref_price"], "p": price,
+             "cost": cost, "profit": profit, "ret": round(profit / cost * 100, 2),
+             "reason": meta["reason"]})
+        if left <= 1e-6:
+            conn.execute(text("DELETE FROM current_prescription WHERE 유저ID=:u AND 종목코드=:s"),
+                         {"u": uid, "s": symbol})
+        else:
+            conn.execute(text("UPDATE current_prescription SET 현재보유수량=:q "
+                              "WHERE 유저ID=:u AND 종목코드=:s"), {"q": left, "u": uid, "s": symbol})
+
+
+def sell(symbol, pos, price, reason, day, fractional_ok, state):
+    if symbol in state["pending"]:
+        return
+    qty = float(pos["현재보유수량"])
+    if LIVE:
+        res = api("GET", "/api/v1/sellable-quantity", account=True, params={"symbol": symbol})
+        qty = min(qty, float(res["sellableQuantity"]))
+    if not fractional_ok:  # 마감 1시간 전 이후에는 정수 수량만 가능
+        qty = math.floor(qty)
+    qty = math.floor(qty * 1e6 + 1e-3) / 1e6
+    if qty <= 0:
+        log(f"⚠ {symbol} 매도 신호({reason})지만 지금 팔 수 있는 수량이 없습니다")
+        return
+    place_order(symbol, "SELL", {"reason": reason, "ref_price": price, "day": str(day)},
+                state, qty=qty)
+
+
+# ─────────────────────── 매매 단계 ───────────────────────
+def sell_all_phase(daily, day, fractional_ok, state):
+    """일봉 매도 신호: 하루 1회"""
+    holdings = get_holdings()
+    data_date = daily["거래일시"].max().date()
+    prices = get_prices(list(holdings))
+    for _, row in daily[daily["종목코드"].isin(holdings)].iterrows():
+        s = row["종목코드"]
+        reasons, stop, highest = evaluate_sell(holdings[s], row, data_date)
+        if LIVE:
+            with engine.begin() as conn:
+                conn.execute(text("""
+                    UPDATE current_prescription SET 진입후최고가=:h, 손절가=:st, 최종갱신일시=:d
+                    WHERE 유저ID=:u AND 종목코드=:s"""),
+                    {"h": highest, "st": stop, "d": day, "u": CONFIG["user_id"], "s": s})
+        if reasons and s in prices:
+            sell(s, holdings[s], prices[s], "/".join(reasons), day, fractional_ok, state)
+
+
+def monitor_stops(day, fractional_ok, state):
+    """실시간 손절 감시"""
+    holdings = get_holdings()
+    prices = get_prices(list(holdings))
+    for s, pos in holdings.items():
+        if s in prices and prices[s] < float(pos["손절가"]):
+            if not LIVE and ("stop", day, s) in _dry_done:
+                continue
+            _dry_done.add(("stop", day, s))
+            sell(s, pos, prices[s], "장중손절", day, fractional_ok, state)
+
+
+def buy_all_phase(daily, day, state):
+    holdings = get_holdings()
+    pending_buys = {s for s, p in state["pending"].items() if p["side"] == "BUY"}
+    open_slots = max(0, CONFIG["max_positions"] - len(set(holdings) | pending_buys))
+    picks = choose_buy_stock(daily, open_slots)
+    log(f"매수 후보 {picks} (SPY 강세: {return_spy_status(daily)}, 빈 슬롯 {open_slots})")
+    if not picks:
+        return
+
+    # 오늘 이미 매도한 종목은 다시 사지 않음
+    with engine.begin() as conn:
+        sold = set(conn.execute(text(
+            "SELECT 종목코드 FROM sell_trade_log WHERE 유저ID=:u AND 매도일자=:d"),
+            {"u": CONFIG["user_id"], "d": day}).scalars())
+
+    prices = get_prices(list(set(holdings) | set(picks)))
+    values = {s: float(p["현재보유수량"]) * prices.get(s, float(p["평균매수가"]))
+              for s, p in holdings.items()}
+    invested = sum(float(p["현재보유수량"]) * float(p["실제매수가"]) for p in holdings.values())
+    cash = float(api("GET", "/api/v1/buying-power", account=True,
+                     params={"currency": "USD"})["cashBuyingPower"])
+    capital = max(0.0, min(cash, CONFIG["max_capital_usd"] - invested))
+    total = capital + sum(values.values())
+
+    by_symbol = daily.set_index("종목코드")
+    for s in picks:
+        if s in sold or s in state["pending"] or s in state["tried"] or s not in prices:
+            continue
+        atr = float(by_symbol.at[s, "atr14"])
+        stop_distance = atr * CONFIG["atr_mult"]
+        if not stop_distance > 0 or open_slots <= 0:
+            continue
+        risk_amount = total * CONFIG["risk_per_trade"] / stop_distance * prices[s]
+        room = total * CONFIG["max_single_position_pct"] - values.get(s, 0)
+        amount = min(risk_amount, room, capital / open_slots, capital / 1.002)
+        amount = math.floor(amount * 100) / 100
+        if amount < 1:
+            continue
+        if LIVE:
+            state["tried"].append(s)
+        place_order(s, "BUY", {"atr": atr, "day": str(day)}, state, amount=amount)
+        capital -= amount * 1.002
+        if s not in holdings:
+            open_slots -= 1
+
+
+# ─────────────────────── 실행 ───────────────────────
+def run_once():
+    """현재 시각에 해야 할 일을 1회 수행"""
+    global _synced
+    current_user()
+    last_closed, day, start, end = market_info()
+    state = load_state()
+    if LIVE:
+        reconcile(state)
+
+    if _synced != last_closed:
+        sync_candles()
+        _synced = last_closed
+
+    now = datetime.now(KST)
+    if not start or not (start + timedelta(minutes=5) <= now < end - timedelta(minutes=1)):
+        return  # 정규장 밖
+    fractional_ok = now < end - timedelta(minutes=65)
+
+    if state["sell_day"] != str(day):
+        state["tried"] = []
+
+    daily = load_signals()
+    fresh = daily["거래일시"].max().date() == last_closed
+
+    if fresh and fractional_ok and state["sell_day"] != str(day) and ("sell", day) not in _dry_done:
+        sell_all_phase(daily, day, fractional_ok, state)
+        _dry_done.add(("sell", day))
+        if LIVE:
+            state["sell_day"] = str(day)
+            save_state(state)
+
+    if CONFIG["intraday_stop"]:
+        monitor_stops(day, fractional_ok, state)
+
+    if fresh and fractional_ok and state["buy_day"] != str(day) and ("buy", day) not in _dry_done:
+        buy_all_phase(daily, day, state)
+        _dry_done.add(("buy", day))
+        if LIVE:
+            state["buy_day"] = str(day)
+            save_state(state)
+
+
+def run():
+    current_user()
+    log(f"시작 ({'실거래' if LIVE else '모의'}), user_id={CONFIG['user_id']}")
+    while True:
+        try:
+            run_once()
+        except Exception as e:
+            log(f"오류: {type(e).__name__}: {e}")
+        time.sleep(CONFIG["poll_seconds"])
+
+
+def check():
+    """읽기 전용 점검: 동기화 예정 내역, 매수 후보, 보유 종목 판정"""
+    last_closed, day, start, end = market_info()
+    log(f"직전 마감일 {last_closed} | 거래일 {day} | 정규장 {start} ~ {end}")
+    top = return_us_top_symbol("1d")
+    log(f"거래대금 조건 통과 {len(top)}개: {top[:10]} ...")
+    sync_candles(preview=True)
+
+    daily = load_signals()
+    data_date = daily["거래일시"].max().date()
+    holdings = get_holdings()
+    log(f"DB 최신 일봉 {data_date} | {len(daily)}종목 | SPY 강세: {return_spy_status(daily)}")
+    log(f"매수 후보: {choose_buy_stock(daily, CONFIG['max_positions'] - len(holdings))}")
+
+    prices = get_prices(list(holdings))
+    for _, row in daily[daily["종목코드"].isin(holdings)].iterrows():
+        s = row["종목코드"]
+        reasons, stop, _ = evaluate_sell(holdings[s], row, data_date)
+        print(f"  {s:6} 수량 {holdings[s]['현재보유수량']} 현재가 {prices.get(s)} "
+              f"손절가 {stop} -> {'매도: ' + '/'.join(reasons) if reasons else '보유'}")
+
+
+def main():
+    global LIVE
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
+    LIVE = "--live" in sys.argv
+    user = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--user=")), None)
+    if user:
+        set_user(user)
+    elif cmd != "sync":
+        sys.exit("로그인한 사용자를 지정하세요. 예: python auto_trade.py check --user=8")
+    commands = {"check": check, "sync": sync_candles, "once": run_once, "run": run}
+    if cmd not in commands:
+        sys.exit(__doc__)
+    commands[cmd]()
+
+
+if __name__ == "__main__":
+    main()

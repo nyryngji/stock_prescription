@@ -16,36 +16,236 @@
                         <div class="brand-icon">
                             <img src="https://img.icons8.com/?size=100&id=81644&format=png&color=000000" alt="Dr.AI Logo" class="logo" />
                         </div>
-                        <h1>오늘의 처방전</h1>
+                        <h2>오늘의 처방전</h2>
                         <p class="lead">회원가입</p>
                     </div>
                     
-                    <form class="login-form" action="/signup" method="post">
-                        <div>
-                            <label class="input-label">Name</label>
-                            <input type="text" placeholder="닉네임을 입력하세요" class="text-input" name="nickname"/>
+                    <form class="login-form" action="/signup" method="post" novalidate>
+
+                        <div id="step-1" class="form-step">
+
+                            <div>
+                                <label class="input-label">Name</label>
+                                <input type="text" placeholder="닉네임을 입력하세요" class="text-input" name="user_name" required/>
+                            </div>
+
+                            <div>
+                                <label class="input-label">Password</label>
+                                <input type="password" placeholder="비밀번호를 입력하세요" class="text-input" name="password" required/>
+                            </div>
+
+                            <div>
+                                <label class="input-label">토스 API KEY</label>
+                                <input type="password" placeholder="토스증권 API KEY를 입력하세요" class="text-input" name="toss_api_key" required/>
+                            </div>
+
+                            <div>
+                                <label class="input-label">토스 API SECRET KEY</label>
+                                <input type="password" placeholder="토스증권 SECRET API KEY를 입력하세요" class="text-input" name="toss_secret_key" required/>
+                            </div>
+
+                            <button type="button" class="form_btn" onclick="nextStep()">
+                                <img src="https://img.icons8.com/?size=50&id=7789&format=png&color=000000" alt="Next Step" class="next-step-icon" />
+                            </button>
+
                         </div>
 
-                        <div>
-                            <label class="input-label">Password</label>
-                            <input type="password" placeholder="비밀번호를 입력하세요" class="text-input" name="password"/>
-                        </div>
+                        <div id="step-2" class="form-step" style="display: none;">
 
-                        <div>
-                            <label class="input-label">토스 API KEY</label>
-                            <input type="password" placeholder="토스증권 API KEY를 입력하세요" class="text-input" name="toss_api_key"/>
-                        </div>
+                            <div class="market-tabs" role="tablist" aria-label="시장 선택">
+                                <button type="button" class="market-tab active" id="tab-kr" role="tab" aria-selected="true" aria-controls="market-kr" data-market="kr" onclick="setMarketTab('kr')">국장</button>
+                                <button type="button" class="market-tab" id="tab-us" role="tab" aria-selected="false" aria-controls="market-us" data-market="us" onclick="setMarketTab('us')">미장</button>
+                            </div>
 
-                        <div>
-                            <label class="input-label">토스 API SECRET KEY</label>
-                            <input type="password" placeholder="토스증권 SECRET API KEY를 입력하세요" class="text-input" name="toss_secret_key"/>
-                        </div>
+                            <div id="market-kr" class="market-settings" role="tabpanel" aria-labelledby="tab-kr" data-market="kr">
+                                <!-- 1. 최대 포지션 수 -->
+                                <div>
+                                    <label class="input-label">
+                                        최대 포지션 수
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">동시에 보유할 수 있는 최대 종목 개수입니다. 예를 들어 '5'로 설정하면, 최대 5개 종목까지 나누어 투자합니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 5 (최대 보유 종목 수)" class="text-input" name="kr_max_positions" min="1" step="1" required/>
+                                </div>
 
-                        <button type="submit" class="primary-btn">회원가입 완료</button>
+                                <!-- 2. 종목당 최대 투자 비중 -->
+                                <div>
+                                    <label class="input-label">
+                                        종목당 최대 투자 비중
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">전체 자산 중 한 종목에 쏟을 수 있는 최대 투자 비중(%)입니다. 리스크 분산을 위해 한 종목에 너무 큰 금액이 몰리지 않도록 제한합니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 20 (종목당 최대 투자 비중 %)" class="text-input" name="kr_max_position_weight" min="0" max="100" step="any" required/>
+                                </div>
+
+                                <!-- 3. 1회 거래 최대 손실 허용률 -->
+                                <div>
+                                    <label class="input-label">
+                                        1회 거래 최대 손실 허용률
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">한 번의 거래에서 내 전체 자산 대비 감수할 최대 손실 비율(%)입니다. 손절매 기준을 잡을 때 기준이 됩니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 1 또는 2 (자산 대비 최대 허용 손실 %)" class="text-input" name="kr_max_loss_per_trade" min="0" max="100" step="any" required/>
+                                </div>
+
+                                <!-- 4. 손절/목표가 변동성 배수 -->
+                                <div>
+                                    <label class="input-label">
+                                        손절/목표가 변동성 배수 (ATR 배수)
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">종목의 가격 변동성(ATR)을 기준으로 손절가와 목표가를 정할 때 곱해주는 배수입니다. 값이 클수록 손절 폭이 넓어집니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 2 또는 3 (변동성 대비 배수)" class="text-input" name="kr_atr_multiplier" min="0" step="any" required/>
+                                </div>
+
+                                <!-- 5. 매수 최소 진입 점수 -->
+                                <div>
+                                    <label class="input-label">
+                                        매수 최소 진입 점수
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">시스템이 계산한 투자 매력도 점수가 이 기준을 넘어야만 실제 매수가 실행됩니다. 점수가 높을수록 까다롭게 종목을 고릅니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 70 (최소 매수 허용 점수)" class="text-input" name="kr_min_entry_score" step="any" required/>
+                                </div>
+                            </div>
+
+                            <div id="market-us" class="market-settings" role="tabpanel" aria-labelledby="tab-us" data-market="us" hidden>
+
+                                <!-- 1. 최대 포지션 수 -->
+                                <div>
+                                    <label class="input-label">
+                                        최대 포지션 수
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">동시에 보유할 수 있는 최대 종목 개수입니다. 예를 들어 '5'로 설정하면, 최대 5개 종목까지 나누어 투자합니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 5 (최대 보유 종목 수)" class="text-input" name="us_max_positions" min="1" step="1" required/>
+                                </div>
+
+                                <!-- 2. 종목당 최대 투자 비중 -->
+                                <div>
+                                    <label class="input-label">
+                                        종목당 최대 투자 비중
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">전체 자산 중 한 종목에 쏟을 수 있는 최대 투자 비중(%)입니다. 리스크 분산을 위해 한 종목에 너무 큰 금액이 몰리지 않도록 제한합니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 20 (종목당 최대 투자 비중 %)" class="text-input" name="us_max_position_weight" min="0" max="100" step="any" required/>
+                                </div>
+
+                                <!-- 3. 1회 거래 최대 손실 허용률 -->
+                                <div>
+                                    <label class="input-label">
+                                        1회 거래 최대 손실 허용률
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">한 번의 거래에서 내 전체 자산 대비 감수할 최대 손실 비율(%)입니다. 손절매 기준을 잡을 때 기준이 됩니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 1 또는 2 (자산 대비 최대 허용 손실 %)" class="text-input" name="us_max_loss_per_trade" min="0" max="100" step="any" required/>
+                                </div>
+
+                                <!-- 4. 손절/목표가 변동성 배수 -->
+                                <div>
+                                    <label class="input-label">
+                                        손절/목표가 변동성 배수 (ATR 배수)
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">종목의 가격 변동성(ATR)을 기준으로 손절가와 목표가를 정할 때 곱해주는 배수입니다. 값이 클수록 손절 폭이 넓어집니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 2 또는 3 (변동성 대비 배수)" class="text-input" name="us_atr_multiplier" min="0" step="any" required/>
+                                </div>
+
+                                <!-- 5. 매수 최소 진입 점수 -->
+                                <div>
+                                    <label class="input-label">
+                                        매수 최소 진입 점수
+                                        <span class="tooltip-wrap">
+                                            <img src="https://img.icons8.com/?size=100&id=77&format=png&color=1f7a3b" alt="Info" class="info-icon" width="16" height="16"/>
+                                            <span class="tooltip-box">시스템이 계산한 투자 매력도 점수가 이 기준을 넘어야만 실제 매수가 실행됩니다. 점수가 높을수록 까다롭게 종목을 고릅니다.</span>
+                                        </span>
+                                    </label>
+                                    <input type="number" placeholder="예: 70 (최소 매수 허용 점수)" class="text-input" name="us_min_entry_score" step="any" required/>
+                                </div>
+                            </div>
+
+                            <button type="button" class="form_btn" onclick="prevStep()">
+                                <img src="https://img.icons8.com/?size=100&id=357&format=png&color=000000" alt="Prev Step" class="prev-step-icon" />
+                            </button>
+                            <button type="submit" class="primary-btn">회원가입 완료</button>
+                        </div>
                     </form>
                 </div>
             </section>
         </main>
     </div>
+
+
+
+    <script>
+        function nextStep() {
+            // 1단계 입력 필수값 검증 (예: 이름, 비밀번호 채워졌는지)
+            const name = document.querySelector('input[name="user_name"]').value;
+            const password = document.querySelector('input[name="password"]').value;
+            const toss_api_key = document.querySelector('input[name="toss_api_key"]').value;
+            const toss_secret_key = document.querySelector('input[name="toss_secret_key"]').value;
+
+            if (!name || !password || !toss_api_key || !toss_secret_key) {
+                alert("모든 필드를 입력해 주세요.");
+            return;
+            }
+
+            // 1단계 숨기고 2단계 보여주기
+            document.getElementById('step-1').style.display = 'none';
+            document.getElementById('step-2').style.display = 'block';
+        }
+
+        function setMarketTab(market) {
+            document.querySelectorAll('.market-tab').forEach((tab) => {
+                const isActive = tab.dataset.market === market;
+                tab.classList.toggle('active', isActive);
+                tab.setAttribute('aria-selected', String(isActive));
+            });
+
+            document.querySelectorAll('.market-settings').forEach((panel) => {
+                const isActive = panel.dataset.market === market;
+                panel.hidden = !isActive;
+            });
+        }
+
+        document.querySelector('.login-form').addEventListener('submit', (event) => {
+            const invalidPanel = Array.from(document.querySelectorAll('.market-settings')).find(
+                (panel) => Array.from(panel.querySelectorAll('input')).some((input) => !input.checkValidity())
+            );
+
+            if (!invalidPanel) return;
+
+            event.preventDefault();
+            setMarketTab(invalidPanel.dataset.market);
+            invalidPanel.querySelector('input:invalid').reportValidity();
+        });
+
+        function prevStep() {
+            // 2단계 숨기고 1단계 보여주기
+            document.getElementById('step-2').style.display = 'none';
+            document.getElementById('step-1').style.display = 'block';
+        }
+
+        setMarketTab('kr');
+    </script>
+
 </body>
 </html>

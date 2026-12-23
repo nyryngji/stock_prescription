@@ -850,7 +850,7 @@ def return_stop_price(access_token, symbol, config, current_date):
   return float(stop_price)
 
 # 현재 내가 보유하고 있는 주식 정보(current_prescription에 insert하기 위해)
-def return_my_portfolio(my_assets_detail, trade_df, user_id):
+def return_my_portfolio(access_token, my_assets_detail, trade_df, user_id):
     my_portfolio = pd.merge(my_assets_detail, trade_df[(trade_df['매도일'] == '-')][['종목코드','매수일']])
     my_portfolio['유저ID'] = user_id
     my_portfolio = my_portfolio.rename(columns={'매수일':'최초매수일'})
@@ -871,24 +871,20 @@ def return_my_portfolio(my_assets_detail, trade_df, user_id):
 # 신규 유저 가입 시 기존 거래 정보 및 현재 보유 주식 정보 저장
 def insert_new_user_order_info(access_token, user_id):
     # 토스증권 API를 위한 토큰 발급
-    with engine.connect() as conn:
-        query = text("SELECT 유저ID FROM user_info WHERE 유저명 = :user_name")
-
-        result = conn.execute(query, {"user_name": 'aaa'})
-
-        user_id = result.fetchone()[0]
-
     my_assets_symbol, my_assets_detail = current_my_assets(access_token)
+    print(f"현재 보유 종목코드: {my_assets_symbol}")
 
     # 현재까지 거래한 모든 주식 매매 내역 불러오기
     all_order_history = return_all_order_record(access_token)
+    print(f"전체 거래 내역: {len(all_order_history)}건")
 
     # 손익률 계산
     trade_df = return_trade_df(all_order_history, access_token, user_id)
+    print(f"거래_df shape: {trade_df.shape[0]}")
 
     # 현재 보유 종목
-    my_portfolio = return_my_portfolio(my_assets_detail, trade_df, user_id)
-
+    my_portfolio = return_my_portfolio(access_token, my_assets_detail, trade_df, user_id)
+    print(f"내 포트폴리오 shape: {my_portfolio.shape[0]}")
     # 현재 내 포트폴리오를 DB에 저장
     mp_cols = ", ".join(my_portfolio.columns)
     mp_params = ", ".join([f":{col}" for col in my_portfolio.columns])
@@ -908,4 +904,3 @@ def insert_new_user_order_info(access_token, user_id):
 
         query2 = text(f"INSERT INTO prescription_history ({td_cols}) VALUES ({td_params})")
         conn.execute(query2, trade_df)
-
