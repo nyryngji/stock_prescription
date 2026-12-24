@@ -1,11 +1,12 @@
 # 실행 : uvicorn main:app --reload
 
-from fastapi import FastAPI, Request, Form
+from fastapi import FastAPI, Request, Form, Body, HTTPException
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 import pyodbc
 from fastapi.responses import RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
+import requests
 from func import *
 from datetime import datetime
 from for_security import *
@@ -22,7 +23,8 @@ app = FastAPI()
 
 templates = Jinja2Templates(directory="templates")
 
-app.add_middleware(SessionMiddleware, secret_key="212rgsdjfjkdsg", max_age=60 * 60 * 24)
+# .env 에 session_secret 필요 (python -c "import secrets; print(secrets.token_hex(32))")
+app.add_middleware(SessionMiddleware, secret_key=os.environ["session_secret"], max_age=60 * 60 * 24)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 @app.get("/")
@@ -94,7 +96,7 @@ def signup(
         config_query = text("""
             INSERT INTO user_trade_config
             (유저ID, market_type, max_positions, max_single_position_pct,
-             risk_per_trade_pct, atr_multiplier, score_threshold)
+            risk_per_trade_pct, atr_multiplier, score_threshold)
             VALUES (:user_id, :market_type, :max_positions, :max_position_pct,
                     :risk_per_trade_pct, :atr_multiplier, :score_threshold)
         """)
@@ -171,24 +173,29 @@ def main_page(request: Request):
     user_name = request.session.get("user_name")
     account_no = request.session.get("account_no")
     account_no2 = account_no[:3] + '-**-' + '***' + account_no[-3:]
-    access_token = request.session.get("access_token")
     user_id = request.session.get("user_id")
+
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT api_key, api_secret_key, auto_trade_activate "
+                                "FROM user_info WHERE 유저ID = :u"), {"u": user_id}).fetchone()
+    # worker 가 토큰을 새로 발급하면 기존 토큰은 무효가 되므로 매번 새로 발급
+    access_token = make_access_token(decrypt(row[0]), decrypt(row[1]))
+    request.session["access_token"] = access_token
 
     balance_krw = rate_limit_krw(access_token)
     balance_usd = rate_limit_usd(access_token)
-
 
     # 현재 매수 중인 주식
     portfolio_kr, portfolio_us, asset_count, my_invest_price, my_assets_price = my_assets_info(access_token, current_date, exchange_rate)
     my_profit = int(my_assets_price - my_invest_price)
     my_profit_percent = round(my_profit / int(my_invest_price) * 100, 2) 
-
     
     return templates.TemplateResponse(
         request=request,
         name="main.html",
         context={
             "request": request,
+            "auto_trade": bool(row[2]),
             "user_name": user_name,
             "account_number" : account_no2,
             "balance_krw": balance_krw,
@@ -207,8 +214,8 @@ def show_treat_record(request: Request):
     access_token = request.session.get("access_token")
 
     with engine.connect() as conn:
-        query = text("SELECT * FROM prescription_history")
-        db_ph = conn.execute(query).fetchall()   
+        query = text("SELECT * FROM prescription_history WHERE 유저ID = :u")
+        db_ph = conn.execute(query, {"u": request.session.get("user_id")}).fetchall()   
 
     db_ph = pd.DataFrame(db_ph)
     db_ph['매도일'] = pd.to_datetime(db_ph['매도일'])
@@ -256,6 +263,82 @@ def show_treat_record(request: Request):
         },
     )
 
+# 자동매매 켜기/끄기 (매매 자체는 worker.py 가 수행)
+@app.post("/auto-trade")
+def set_auto_trade(request: Request, enabled: bool = Body(..., embed=True)):
+    user_id = request.session.get("user_id")
+    if user_id is None:
+        raise HTTPException(status_code=401)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE user_info SET auto_trade_activate = :e WHERE 유저ID = :u"),
+                     {"e": int(enabled), "u": user_id})
+    return {"enabled": enabled}
+
+
+# 종목별 버튼 상태: {"AAPL": true, ...} (목록에 없으면 꺼짐)
+@app.get("/auto-trade/stocks")
+def get_stock_flags(request: Request):
+    user_id = request.session.get("user_id")
+    if user_id is None:
+        raise HTTPException(status_code=401)
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT 종목코드, auto_trade_on FROM current_prescription "
+                                 "WHERE 유저ID = :u"), {"u": user_id}).fetchall()
+    return {r[0]: bool(r[1]) for r in rows}
+
+# 종목별 버튼 켜기/끄기
+@app.post("/auto-trade/stocks")
+def set_stock_flag(request: Request, symbol: str = Body(...), enabled: bool = Body(...)):
+    user_id = request.session.get("user_id")
+    if user_id is None:
+        raise HTTPException(status_code=401)
+    key = {"u": user_id, "s": symbol}
+
+    if not enabled:
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE current_prescription SET auto_trade_on = 0 "
+                              "WHERE 유저ID = :u AND 종목코드 = :s"), key)
+        return {"symbol": symbol, "enabled": False}
+
+    # 켤 때는 실제 계좌의 수량·평균가로 맞춤 (가입 이후 직접 거래했을 수 있음)
+    holding = next((i for i in current_holdings(new_token(user_id))
+                    if i["symbol"] == symbol and i["marketCountry"] == "US"), None)
+    if holding is None:
+        raise HTTPException(status_code=400, detail="보유 중인 미국 주식만 켤 수 있습니다.")
+    values = {**key, "name": holding["name"], "p": float(holding["averagePurchasePrice"]),
+              "q": float(holding["quantity"]), "d": date.today(), "now": datetime.now()}
+
+    with engine.begin() as conn:
+        row = conn.execute(text("SELECT auto_trade_on FROM current_prescription "
+                                "WHERE 유저ID = :u AND 종목코드 = :s"), key).fetchone()
+        if row is None:
+            conn.execute(text("""
+                INSERT INTO current_prescription
+                (유저ID, 종목코드, 종목명, 최초매수일, KOUS, 평균매수가, 실제매수가,
+                 현재보유수량, 최종갱신일시, auto_trade_on)
+                VALUES (:u, :s, :name, :d, 'US', :p, :p, :q, :now, 1)"""), values)
+        elif not row[0]:  # 손절가를 비우면 worker 가 현재가 기준으로 다시 설정
+            conn.execute(text("""
+                UPDATE current_prescription
+                SET auto_trade_on = 1, 평균매수가 = :p, 실제매수가 = :p, 현재보유수량 = :q,
+                    손절가 = NULL, 진입후최고가 = NULL, 최종갱신일시 = :now
+                WHERE 유저ID = :u AND 종목코드 = :s"""), values)
+    return {"symbol": symbol, "enabled": True}
+
+# worker 가 토큰을 새로 발급하면 기존 토큰은 무효가 되므로 저장해 두지 않고 새로 발급
+def new_token(user_id):
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT api_key, api_secret_key FROM user_info WHERE 유저ID = :u"),
+                           {"u": user_id}).fetchone()
+    return make_access_token(decrypt(row[0]), decrypt(row[1]))
+
+def current_holdings(access_token):
+    res = requests.get("https://openapi.tossinvest.com/api/v1/holdings",
+                       headers={"Authorization": f"Bearer {access_token}",
+                                "X-Tossinvest-Account": "1"}, timeout=10)
+    res.raise_for_status()
+    return res.json()["result"]["items"]
+
 @app.get("/logout")
 def logout_page(request: Request):
     request.session.clear()
@@ -264,4 +347,52 @@ def logout_page(request: Request):
         request=request,
         name="login.html",
         context={"request": request},
+    )
+
+@app.post("/settings")
+def save_settings(
+    request: Request,
+    market_type: str = Form(...),
+    max_positions: int = Form(..., ge=1, le=100),
+    max_single_position_pct: float = Form(..., gt=0, le=100),
+    risk_per_trade_pct: float = Form(..., gt=0, le=100),
+    atr_multiplier: float = Form(..., gt=0, le=99),
+    score_threshold: float = Form(..., ge=0, le=99.99),
+):
+    user_id = request.session.get("user_id")
+    if user_id is None:
+        raise HTTPException(status_code=401)
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE user_trade_config
+            SET max_positions = :mp, max_single_position_pct = :sp,
+                risk_per_trade_pct = :rp, atr_multiplier = :am,
+                score_threshold = :st, updated_at = SYSDATETIME()
+            WHERE 유저ID = :u AND market_type = :m"""),
+            {"mp": max_positions, "sp": max_single_position_pct,
+             "rp": risk_per_trade_pct, "am": atr_multiplier,
+             "st": score_threshold, "u": user_id, "m": market_type})
+
+    return RedirectResponse(url="/settings?saved=1", status_code=303)
+
+@app.get("/settings")
+def settings_page(request: Request, saved: int = 0):
+    user_id = request.session.get("user_id")
+    if user_id is None:
+        raise HTTPException(status_code=401)
+
+    token = new_token(user_id)
+
+    with engine.connect() as conn:
+        result = conn.execute(
+            text("SELECT * FROM user_trade_config WHERE 유저ID = :u"),
+            {"u": user_id},
+        )
+        rows = [dict(row) for row in result.mappings().all()]
+
+    return templates.TemplateResponse(
+        request=request,
+        name="settings.html",
+        context={"configs": rows, "saved": saved}
     )

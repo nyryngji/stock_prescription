@@ -4,7 +4,8 @@
   padding: 0;
 }
 
-html, body {
+html,
+body {
   height: 100%;
   min-height: 100%;
 }
@@ -86,18 +87,18 @@ body {
 }
 
 .brand-icon img {
-    width: 60px;
-    height: 60px;  
+  width: 60px;
+  height: 60px;
 }
 
 .ai-badge {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.7rem 0.95rem;
-    color: #1f7a3b;
-    font-size: 0.8rem;
-    font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.7rem 0.95rem;
+  color: #1f7a3b;
+  font-size: 0.8rem;
+  font-weight: 500;
 }
 
 .login-form {
@@ -125,7 +126,7 @@ body {
 
 .text-input {
   width: 100%;
-  padding: 0.5rem;
+  padding: 0.7rem;
   border: 1px solid #d9e5d9;
   border-radius: 6px;
   font-size: 0.7rem;
@@ -273,110 +274,113 @@ body {
 /* 웩 */
 
 .signup-viewport {
-    width: 100%;
-    overflow: hidden;
+  width: 100%;
+  overflow: hidden;
 }
 
 .signup-track {
-    display: flex;
-    width: 200%;
-    transition: transform 0.35s ease;
+  display: flex;
+  width: 200%;
+  transition: transform 0.35s ease;
 }
 
 .signup-track.show-second {
-    transform: translateX(-50%);
+  transform: translateX(-50%);
 }
 
 .signup-panel {
-    flex: 0 0 50%;
-    width: 50%;
+  flex: 0 0 50%;
+  width: 50%;
 }
 
 .form_btn {
-    border: none;
-    background: #fff;
+  border: none;
+  background: #fff;
 }
 
 .form_btn img {
-    width: 20px;
-    height: 20px;
+  width: 20px;
+  height: 20px;
 }
 
 .market-tabs {
-    display: flex;
-    gap: 0.4rem;
-    margin-bottom: 0.8rem;
-    border-bottom: 1px solid #d9e5d9;
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.8rem;
+  border-bottom: 1px solid #d9e5d9;
 }
 
 .market-tab {
-    flex: 1;
-    padding: 0.6rem;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    background: transparent;
-    color: #556b5b;
-    font-size: 0.8rem;
-    font-weight: 600;
-    cursor: pointer;
+  flex: 1;
+  padding: 0.6rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #556b5b;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .market-tab.active {
-    border-bottom-color: #1f7a3b;
-    color: #1f7a3b;
+  border-bottom-color: #1f7a3b;
+  color: #1f7a3b;
 }
 
 .market-tab:focus-visible {
-    outline: 2px solid #1f7a3b;
-    outline-offset: 2px;
+  outline: 2px solid #1f7a3b;
+  outline-offset: 2px;
 }
 
 
 /* 부모 래퍼 설정 */
 .tooltip-wrap {
-    position: relative;
-    display: inline-block;
-    margin-left: 4px;
-    cursor: pointer;
+  position: relative;
+  display: inline-block;
+  margin-left: 4px;
+  cursor: pointer;
 }
 
 /* 아이콘 크기 정렬 */
 .info-icon {
-    width: 16px;
-    height: 16px;
-    vertical-align: middle;
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
 }
 
 .tooltip-wrap .tooltip-box {
-    visibility: hidden;
-    width: 180px;
-    background-color: #2c3e50;
-    color: #fff;
-    text-align: left;
-    border-radius: 6px;
-    padding: 8px 12px;
-    position: absolute;
-    z-index: 100;
-    
-    top: 50%;
-    left: 125%;
-    transform: translateY(-50%);
-    
-    opacity: 0;
-    transition: opacity 0.2s ease-in-out;
-    font-size: 12px;
-    line-height: 1.4;
-    font-weight: normal;
-    box-shadow: 0px 4px 6px rgba(0, 0, 0, 0.1);
+  visibility: hidden;
+  width: 180px;
+  background-color: #2c3e50;
+  color: #fff;
+  text-align: left;
+  border-radius: 6px;
+  padding: 8px 12px;
+  position: absolute;
+  z-index: 100;
 
-    /* 💡 이 아래 속성들을 추가/수정해 주세요 */
-    white-space: normal;          /* 줄바꿈이 정상적으로 되도록 설정 */
-    word-break: keep-all;         /* 단어 단위로 자연스럽게 줄바꿈 (한국어에 유용) */
-    box-sizing: border-box;       /* 패딩이 너비에 포함되도록 설정 */
+  top: 50%;
+  left: 125%;
+  transform: translateY(-50%);
+
+  opacity: 0;
+  transition: opacity 0.2s ease-in-out;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: normal;
+  box-shadow: 0px 4px 6px rgba(0, 0, 0, 0.1);
+
+  /* 💡 이 아래 속성들을 추가/수정해 주세요 */
+  white-space: normal;
+  /* 줄바꿈이 정상적으로 되도록 설정 */
+  word-break: keep-all;
+  /* 단어 단위로 자연스럽게 줄바꿈 (한국어에 유용) */
+  box-sizing: border-box;
+  /* 패딩이 너비에 포함되도록 설정 */
 }
 
 /* 마우스를 올렸을 때 툴팁 등장 */
 .tooltip-wrap:hover .tooltip-box {
-    visibility: visible;
-    opacity: 1;
+  visibility: visible;
+  opacity: 1;
 }

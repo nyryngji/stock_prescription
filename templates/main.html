@@ -1,5 +1,6 @@
 ﻿<!DOCTYPE html>
 <html lang="ko">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,27 +8,28 @@
   <link rel="stylesheet" href="/static/css/main.css" />
   <!-- <link rel="stylesheet" href="main.css" /> -->
 </head>
+
 <body>
   <div class="screen">
     <main class="app">
       <header class="top-header">
         <div class="header-content">
-            <img src="https://img.icons8.com/?size=100&id=81644&format=png&color=000000" alt="Dr.AI Logo" class="logo" />
+          <img src="https://img.icons8.com/?size=100&id=81644&format=png&color=000000" alt="Dr.AI Logo" class="logo" />
+          <div>
             <div>
-                <div>
-                <div class="title-group">
-                    <div class="title-texts">
-                    <p>오늘의 처방전</p>
+              <div class="title-group">
+                <div class="title-texts">
+                  <p>오늘의 처방전</p>
                 </div>
-                </div>
-                </div>
+              </div>
             </div>
+          </div>
         </div>
 
         <div class="toggle-group">
-          <span class="toggle-label">자동 처방중</span>
+          <span class="toggle-label">{{ "자동 처방중" if auto_trade else "자동 처방 해제" }}</span>
           <label class="toggle-switch">
-            <input type="checkbox" class="toggle-input" checked />
+            <input type="checkbox" class="toggle-input" {% if auto_trade %}checked{% endif %} />
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -36,46 +38,47 @@
       <div class="patient_info">
         <h4>환자명</h4>
         <p>{{ user_name }}</p>
+        <a href="/settings" id="open-settings" class="login-link">거래 설정</a>
         <a href="/logout" class="login-link">로그아웃</a>
       </div>
 
       <section class="portfolio-card">
         <div class="portfolio-price">
           <div>
-              <p class="section-name">{{ account_number }}</p>
-              <strong class="portfolio-amount">{{ "{:,}".format(my_assets_price) }}원</strong>
-              <p class="portfolio-return"><span>{{ my_profit_percent }}% ({{ "{:,}".format(my_profit) }}원)</span></p>
+            <p class="section-name">{{ account_number }}</p>
+            <strong class="portfolio-amount">{{ "{:,}".format(my_assets_price) }}원</strong>
+            <p class="portfolio-return"><span>{{ my_profit_percent }}% ({{ "{:,}".format(my_profit) }}원)</span></p>
           </div>
           <img src="/static/images/stamp.png" />
 
         </div>
         <div class="asset-wrap">
 
-              <div class="asset-box">
-                  <div class="asset-icon">
-                      <img src="https://img.icons8.com/?size=100&id=IZaZBywsmSjn&format=png&color=000000" alt="KRW">
-                  </div>
+          <div class="asset-box">
+            <div class="asset-icon">
+              <img src="https://img.icons8.com/?size=100&id=IZaZBywsmSjn&format=png&color=000000" alt="KRW">
+            </div>
 
-                  <div class="asset-info">
-                      <span class="asset-title">KRW</span>
-                      <span class="asset-value">{{ balance_krw }}원</span>
-                  </div>
-              </div>
-
-              <div class="asset-box">
-                  <div class="asset-icon">
-                      <img src="https://img.icons8.com/?size=100&id=15532&format=png&color=000000" alt="USD">
-                  </div>
-
-                  <div class="asset-info">
-                      <span class="asset-title">USD</span>
-                      <span class="asset-value">${{ balance_usd }}</span>
-                  </div>
-              </div>
-
+            <div class="asset-info">
+              <span class="asset-title">KRW</span>
+              <span class="asset-value">{{ "{:,}".format(balance_krw | int) }}원</span>
+            </div>
           </div>
+
+          <div class="asset-box">
+            <div class="asset-icon">
+              <img src="https://img.icons8.com/?size=100&id=15532&format=png&color=000000" alt="USD">
+            </div>
+
+            <div class="asset-info">
+              <span class="asset-title">USD</span>
+              <span class="asset-value">${{ balance_usd }}</span>
+            </div>
+          </div>
+
+        </div>
       </section>
-        
+
       <div class="section-heading">
         <div class="section-title-row">
           <h5>현재 치료 중</h5>
@@ -110,8 +113,8 @@
             <div class="item-right">
               <span class="item-price">{{ "{:,}".format(kr_stock['marketValue']['amount']|int) }}원</span>
               <span class="item-change {{ 'positive' if kr_stock['profitLoss']['amount']|float > 0 else 'negative' }}">
-                  {{ "{:,}".format(kr_stock['profitLoss']['amount']|int) }}
-                  ({{ "%.1f"|format((kr_stock['profitLoss']['rate']|float) * 100) }}%)
+                {{ "{:,}".format(kr_stock['profitLoss']['amount']|int) }}
+                ({{ "%.1f"|format((kr_stock['profitLoss']['rate']|float) * 100) }}%)
               </span>
             </div>
           </article>
@@ -125,7 +128,7 @@
           {% for us_stock in portfolio_us %}
           <article class="treatment-item">
             <div class="item-left">
-              <img src="https://img.icons8.com/?size=100&id=9537&format=png&color=1F7A3B" class="ticker-circle">
+              <button type="button" class="pin-btn" data-symbol="{{ us_stock.symbol }}" disabled>단약중</button>
 
               <div class="ticker-info">
                 <p class="ticker-name">{{ us_stock.name }}</p>
@@ -138,10 +141,10 @@
 
             <div class="item-right">
               <span class="item-price">${{ "%.2f"|format(us_stock['marketValue']['amount']|float) }}</span>
-              
+
               <span class="item-change {{ 'positive' if us_stock['profitLoss']['amount']|float > 0 else 'negative' }}">
-                  {{ "%.2f"|format(us_stock['profitLoss']['amount']|float) }}
-                  ({{ "%.1f"|format((us_stock['profitLoss']['rate']|float) * 100) }}%)
+                {{ "%.2f"|format(us_stock['profitLoss']['amount']|float) }}
+                ({{ "%.1f"|format((us_stock['profitLoss']['rate']|float) * 100) }}%)
               </span>
             </div>
           </article>
@@ -153,83 +156,130 @@
 
       <div class="comment-section">
         <div class="comment-content">
-          <img src="https://img.icons8.com/?size=100&id=hwWsopzNm7N2&format=png&color=1F7A3B" alt="Dr.AI Logo" class="logo-comment" />
+          <img src="https://img.icons8.com/?size=100&id=hwWsopzNm7N2&format=png&color=1F7A3B" alt="Dr.AI Logo"
+            class="logo-comment" />
           <div>
-              <p>추세추종을 기반으로 실시간으로 진단하고 처방합니다.</p>
-              <p>모든 투자의 최종 책임은 본인에게 있습니다.</p>
+            <p>추세추종을 기반으로 실시간으로 진단하고 처방합니다.</p>
+            <p>모든 투자의 최종 책임은 본인에게 있습니다.</p>
           </div>
         </div>
 
         <div>
-          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo" class="logo-bottom" />
-          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo" class="logo-bottom" />
-          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo" class="logo-bottom" />
+          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo"
+            class="logo-bottom" />
+          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo"
+            class="logo-bottom" />
+          <img src="https://img.icons8.com/?size=100&id=11878&format=png&color=000000" alt="Dr.AI Logo"
+            class="logo-bottom" />
         </div>
       </div>
-    
+
     </main>
   </div>
 
-<script>
-  // ==========================
-  // 최근 치료 결과 탭
-  // ==========================
-  const resultTabs = document.querySelectorAll(".tab-button");
-  const successList = document.getElementById("success-list");
-  const failList = document.getElementById("fail-list");
+  <script>
+    // 최근 치료 결과 탭
+    const resultTabs = document.querySelectorAll(".tab-button");
+    const successList = document.getElementById("success-list");
+    const failList = document.getElementById("fail-list");
 
-  if (resultTabs.length && successList && failList) {
-    resultTabs.forEach((tab) => {
-      tab.addEventListener("click", () => {
-        resultTabs.forEach((btn) => btn.classList.remove("active"));
-        tab.classList.add("active");
+    if (resultTabs.length && successList && failList) {
+      resultTabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          resultTabs.forEach((btn) => btn.classList.remove("active"));
+          tab.classList.add("active");
 
-        if (tab.dataset.tab === "success") {
-          successList.classList.remove("hidden");
-          failList.classList.add("hidden");
-        } else {
-          failList.classList.remove("hidden");
-          successList.classList.add("hidden");
-        }
+          if (tab.dataset.tab === "success") {
+            successList.classList.remove("hidden");
+            failList.classList.add("hidden");
+          } else {
+            failList.classList.remove("hidden");
+            successList.classList.add("hidden");
+          }
+        });
       });
-    });
-  }
+    }
 
-  // ==========================
-  // 자동 처방 토글
-  // ==========================
-  const toggleInput = document.querySelector(".toggle-input");
-  const toggleLabel = document.querySelector(".toggle-label");
+    // 자동 처방 토글
+    const toggleInput = document.querySelector(".toggle-input");
+    const toggleLabel = document.querySelector(".toggle-label");
 
-  if (toggleInput && toggleLabel) {
-    toggleInput.addEventListener("change", () => {
-      toggleLabel.textContent = toggleInput.checked
-        ? "자동 처방중"
-        : "자동 처방 해제";
-    });
-  }
-
-  // ==========================
-  // 현재 치료중 (국내 / 해외)
-  // ==========================
-  const treatmentTabs = document.querySelectorAll(".tab-btn");
-  const treatmentLists = document.querySelectorAll(".treatment-list");
-
-  if (treatmentTabs.length && treatmentLists.length) {
-    treatmentTabs.forEach((tab) => {
-      tab.addEventListener("click", () => {
-        treatmentTabs.forEach((btn) => btn.classList.remove("active"));
-        treatmentLists.forEach((list) => list.classList.remove("active"));
-
-        tab.classList.add("active");
-
-        const target = document.getElementById(tab.dataset.target);
-        if (target) {
-          target.classList.add("active");
+    if (toggleInput && toggleLabel) {
+      toggleInput.addEventListener("change", async () => {
+        const res = await fetch("/auto-trade", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: toggleInput.checked }),
+        }).catch(() => null);
+        if (!res || !res.ok) {
+          toggleInput.checked = !toggleInput.checked;
+          alert("저장에 실패했습니다. 다시 로그인해 주세요.");
         }
+        toggleLabel.textContent = toggleInput.checked
+          ? "자동 처방중"
+          : "자동 처방 해제";
       });
+    }
+
+    // 현재 치료중 (국내 / 해외)
+    const treatmentTabs = document.querySelectorAll(".tab-btn");
+    const treatmentLists = document.querySelectorAll(".treatment-list");
+
+    if (treatmentTabs.length && treatmentLists.length) {
+      treatmentTabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          treatmentTabs.forEach((btn) => btn.classList.remove("active"));
+          treatmentLists.forEach((list) => list.classList.remove("active"));
+
+          tab.classList.add("active");
+
+          const target = document.getElementById(tab.dataset.target);
+          if (target) {
+            target.classList.add("active");
+          }
+        });
+      });
+    }
+
+    // 종목별 자동매매 버튼
+    const pinButtons = document.querySelectorAll(".pin-btn");
+    const paint = (b, on) => { b.dataset.on = on; b.textContent = on ? "처방중" : "단약중"; };
+
+    fetch("/auto-trade/stocks")
+      .then((r) => { if (!r.ok) throw new Error(); return r.json(); })
+      .then((flags) => pinButtons.forEach((b) => { paint(b, !!flags[b.dataset.symbol]); b.disabled = false; }))
+      .catch(() => alert("자동매매 설정을 불러오지 못했습니다."));
+
+    pinButtons.forEach((b) => b.addEventListener("click", async () => {
+      const enabled = b.dataset.on !== "true";
+      if (enabled && !confirm(b.dataset.symbol + " 자동매매를 켤까요? 매도 조건에 해당하면 바로 팔릴 수 있습니다.")) return;
+      b.disabled = true;
+      const res = await fetch("/auto-trade/stocks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: b.dataset.symbol, enabled }),
+      }).catch(() => null);
+      if (res && res.ok) paint(b, enabled);
+      else alert("저장에 실패했습니다. 다시 로그인해 주세요.");
+      b.disabled = false;
+    }));
+  </script>
+
+  <dialog id="settings-dialog">
+    <button type="button" id="close-settings" aria-label="닫기">✕</button>
+    <iframe id="settings-frame" title="거래 설정"></iframe>
+  </dialog>
+
+  <script>
+    // 거래 설정 팝업
+    const settingsDialog = document.getElementById("settings-dialog");
+    document.getElementById("open-settings").addEventListener("click", (e) => {
+      e.preventDefault();
+      document.getElementById("settings-frame").src = "/settings";
+      settingsDialog.showModal();
     });
-  }
-</script>
+    document.getElementById("close-settings").addEventListener("click", () => settingsDialog.close());
+  </script>
 </body>
+
 </html>

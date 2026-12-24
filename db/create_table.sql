@@ -120,3 +120,22 @@ CREATE TABLE user_trade_config (
     -- 유저별 & 시장별 복합 유니크 제약
     CONSTRAINT UQ_user_market UNIQUE (유저ID, market_type)
 );
+
+-- 1) 자동매매 기본값을 '끔'으로 (기존 DEFAULT 1 은 전원이 켜진 상태)
+ALTER TABLE user_info DROP CONSTRAINT DF_auto_trade_activate;
+ALTER TABLE user_info ADD CONSTRAINT DF_auto_trade_activate DEFAULT 0 FOR auto_trade_activate;
+UPDATE user_info SET auto_trade_activate = 0;
+
+-- 2) 실거래 여부 (기본 0 = 모의)
+ALTER TABLE user_info ADD auto_trade_live BIT NOT NULL CONSTRAINT DF_auto_trade_live DEFAULT 0;
+
+-- 3) 종목별 자동매매 버튼 (기본 0 = 꺼짐, 봇이 새로 산 종목은 1)
+ALTER TABLE current_prescription ADD auto_trade_on BIT NOT NULL CONSTRAINT DF_auto_trade_on DEFAULT 0;
+-- (이전 migration.sql 을 이미 실행했다면 위 ALTER 대신 아래 한 줄)
+-- EXEC sp_rename 'current_prescription.bot_managed', 'auto_trade_on', 'COLUMN';
+
+-- 4) 미국 주식 거래량은 int 범위를 넘을 수 있음
+ALTER TABLE stock_candle_info ALTER COLUMN 거래량 bigint;
+
+-- 5) 운용 금액(USD) 지정 예시. 0 이면 매수하지 않음
+-- UPDATE user_trade_config SET capital_usd = 1000 WHERE 유저ID = 8 AND market_type = 'US';

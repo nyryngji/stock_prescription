@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>금융치료 처방전 - 거래 설정</title>
+  <link rel="stylesheet" href="/static/css/settings.css">
+  <style>
+
+  </style>
+</head>
+
+<body>
+  <div class="screen">
+    <main class="app">
+      <h3>거래 설정</h3>
+      <div class="tabs">
+        <button type="button" class="tab-btn" data-target="KR">국내</button>
+        <button type="button" class="tab-btn" data-target="US">해외</button>
+      </div>
+      {% for market, label in [("KR", "국내"), ("US", "해외")] %}
+      <section class="tab-panel" id="{{ market }}" hidden>
+        {% set c = configs | selectattr("market_type", "equalto", market) | first %}
+        {% if c %}
+        <div class="out_form">
+          <form method="post" action="/settings">
+            <input type="hidden" name="market_type" value="{{ market }}">
+
+            <label class="input-label">최대 보유 종목 수</label>
+            <input class="text-input" type="number" name="max_positions" min="1" max="100" step="1"
+              value="{{ c['max_positions'] }}" required>
+
+            <label class="input-label">종목당 최대 투자 비중 (%)</label>
+            <input class="text-input" type="number" name="max_single_position_pct" min="1" max="100" step="1"
+              value="{{ c['max_single_position_pct'] }}" required>
+
+            <label class="input-label">1회 거래 최대 손실 허용률 (%)</label>
+            <input class="text-input" type="number" name="risk_per_trade_pct" min="1" max="100" step="1"
+              value="{{ c['risk_per_trade_pct'] }}" required>
+
+            <label class="input-label">ATR 배수</label>
+            <input class="text-input" type="number" name="atr_multiplier" min="1" max="99" step="1"
+              value="{{ c['atr_multiplier'] }}" required>
+
+            <label class="input-label">최소 매수 점수</label>
+            <input class="text-input" type="number" name="score_threshold" min="1" max="99" step="1"
+              value="{{ c['score_threshold'] }}" required>
+
+            <button class="save-btn" type="submit">{{ label }} 설정 수정</button>
+          </form>
+        </div>
+        {% else %}
+        <p>저장된 설정이 없습니다.</p>
+        {% endif %}
+      </section>
+      {% endfor %}
+    </main>
+  </div>
+  <script>
+    const tabs = document.querySelectorAll(".tab-btn");
+    function show(market) {
+      tabs.forEach((t) => t.classList.toggle("active", t.dataset.target === market));
+      document.querySelectorAll(".tab-panel").forEach((p) => (p.hidden = p.id !== market));
+      sessionStorage.setItem("settingsTab", market);  // 저장 후에도 같은 탭 유지
+    }
+    tabs.forEach((t) => t.addEventListener("click", () => show(t.dataset.target)));
+    show(sessionStorage.getItem("settingsTab") || "KR");
+  </script>
+
+  {% if saved %}
+  <script>
+    history.replaceState(null, "", "/settings");  // 새로고침 때 다시 안 뜨게
+    setTimeout(() => {
+      const label = sessionStorage.getItem("settingsTab") === "US" ? "해외" : "국내";
+      alert(label + " 설정 수정 완료했습니다.");
+    }, 50);
+  </script>
+  {% endif %}
+</body>
+
+</html>

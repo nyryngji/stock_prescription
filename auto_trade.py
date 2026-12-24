@@ -1,23 +1,11 @@
 """
 미국주식 추세추종 자동매매 (토스증권 Open API)
 
-  python auto_trade.py check        # 조회만 (DB 변경 X, 주문 X)
-  python auto_trade.py sync         # 캔들 DB 갱신 (신규 추가 / 제외 종목 삭제)
-  python auto_trade.py once         # 1회 실행 (모의: 주문 X)
-  python auto_trade.py run          # 상시 실행 (모의)
-  python auto_trade.py run --live   # 실제 주문
+  python auto_trade.py check --user=8   # 조회만 (DB 변경 X, 주문 X)
+  python auto_trade.py sync --user=8    # 캔들 DB 갱신
+  python worker.py                      # 자동매매 실행
 
-노트북/REPL:
-  import auto_trade as at
-  at.set_user(로그인한_user_id)
-  at.check()
-  at.load_signals().sort_values("daily_score", ascending=False).head(20)
-
-user_id 는 로그인한 사용자 값을 받습니다.
-  터미널: python auto_trade.py check --user=8
-  코드  : at.set_user(로그인한_user_id)
-
-.env : api_key, secret_key, ACCOUNT_SEQ(선택)
+.env : aes_256_key
 """
 import json
 import math
@@ -42,7 +30,7 @@ KST = timezone(timedelta(hours=9))
 
 CONFIG = {
     "user_id": None,                  # 로그인한 사용자 (set_user 로 지정)
-    "max_capital_usd": 1000,          # 봇이 운용할 최대 금액
+    "max_capital_usd": None,          # 봇이 운용할 최대 금액
     "max_positions": 20,
     "atr_mult": 3.0,
     "score_threshold": 80,
@@ -61,6 +49,7 @@ _dry_done = set()     # 모의 실행에서 같은 작업 반복 방지
 _keys = None          # 사용자별 (api_key, secret_key). 없으면 .env 사용
 _sessions = {}
 _synced = None        # 캔들 동기화를 마친 기준일 (전 사용자 공통)
+
 DEFAULTS = dict(CONFIG)
 
 CANDLE_COLS = ["거래일시", "시가", "고가", "저가", "종가", "거래량", "통화", "종목코드"]
@@ -74,13 +63,18 @@ def set_user(user_id, api_key=None, secret_key=None, config=None):
     """사용자 전환. 토큰·계좌·실행 기록은 사용자별로 따로 보관."""
     global _token, _account_seq, _dry_done, _keys
     uid = int(user_id)
+
     if CONFIG["user_id"] is not None:  # 이전 사용자 상태 저장
         _sessions[CONFIG["user_id"]] = (_token, _account_seq, _dry_done, _keys)
+    
     token, account_seq, done, old_keys = _sessions.get(uid, (None, None, set(), None))
     _keys = (api_key, secret_key) if api_key and secret_key else None
+
     if old_keys != _keys:  # API 키가 바뀌면 다시 인증
         token = account_seq = None
+
     _token, _account_seq, _dry_done = token, account_seq, done
+    
     CONFIG.clear()
     CONFIG.update(DEFAULTS)
     CONFIG.update(config or {})
@@ -108,7 +102,6 @@ def make_access_token():
 
 
 def api(method, path, account=False, **kwargs):
-    """토큰 만료(401)와 호출 한도(429)만 재시도. 그 외 오류는 예외."""
     global _token
     for attempt in range(5):
         if _token is None:
@@ -194,12 +187,38 @@ def return_candle_info(symbol, last_closed, n_day):
     return pd.DataFrame(data[::-1], columns=CANDLE_COLS)
 
 
-def get_holdings():
-    """봇이 DB에 기록한 보유 종목"""
+def get_holdings(include_off=False):
+    """버튼이 켜진(auto_trade_on=1) 미국 종목. include_off=True 는 체결 기록용."""
+    query = "SELECT * FROM current_prescription WHERE 유저ID = :u AND KOUS IN ('US', 'USD')"
+    if not include_off:
+        query += " AND auto_trade_on = 1 AND 손절가 IS NOT NULL"
     with engine.begin() as conn:
-        rows = conn.execute(text("SELECT * FROM current_prescription WHERE 유저ID = :u"),
-                            {"u": current_user()}).mappings().fetchall()
+        rows = conn.execute(text(query), {"u": current_user()}).mappings().fetchall()
     return {r["종목코드"]: dict(r) for r in rows}
+
+
+def init_new_targets(last_closed):
+    """방금 켠 종목(손절가 NULL)은 현재가 기준으로 손절가를 새로 설정"""
+    with engine.begin() as conn:
+        symbols = conn.execute(text(
+            "SELECT 종목코드 FROM current_prescription WHERE 유저ID = :u "
+            "AND auto_trade_on = 1 AND 손절가 IS NULL AND KOUS IN ('US', 'USD')"),
+            {"u": current_user()}).scalars().all()
+    prices = get_prices(symbols)
+    for s in symbols:
+        df = return_candle_info(s, last_closed, 15)
+        if len(df) < 15 or s not in prices:
+            log(f"⚠ {s} 일봉이 부족해 자동매매를 시작하지 못했습니다")
+            continue
+        prev = df["종가"].shift(1)
+        tr = pd.concat([df["고가"] - df["저가"], (df["고가"] - prev).abs(),
+                        (df["저가"] - prev).abs()], axis=1).max(axis=1)
+        stop = round(prices[s] - float(tr.tail(14).mean()) * CONFIG["atr_mult"], 2)
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE current_prescription SET 손절가 = :st, 진입후최고가 = :p "
+                              "WHERE 유저ID = :u AND 종목코드 = :s"),
+                         {"st": stop, "p": prices[s], "u": current_user(), "s": s})
+        log(f"{s} 자동매매 시작: 손절가 {stop}")
 
 
 def sync_candles(preview=False):
@@ -213,12 +232,14 @@ def sync_candles(preview=False):
     if len(top) < 5:
         raise RuntimeError(f"랭킹 결과가 {len(top)}개뿐이라 동기화를 중단합니다 (삭제 방지)")
     with engine.begin() as conn:  # 다른 사용자의 보유 종목도 삭제하면 안 되므로 전체 조회
-        held = set(conn.execute(text("SELECT DISTINCT 종목코드 FROM current_prescription")).scalars())
+        held = set(conn.execute(text(
+            "SELECT DISTINCT 종목코드 FROM current_prescription "
+            "WHERE auto_trade_on = 1 AND KOUS IN ('US', 'USD')")).scalars())
     targets = set(top) | held | {"SPY"}
 
     with engine.begin() as conn:
         rows = conn.execute(text(
-            "SELECT 종목코드, MAX(거래일시) AS d, COUNT(*) AS n FROM stock_candle_info GROUP BY 종목코드"
+            "SELECT 종목코드, MAX(거래일시) AS d, COUNT(*) AS n FROM stock_candle_info WHERE 통화 = 'USD' GROUP BY 종목코드"
         )).fetchall()
     in_db = {r[0]: (pd.Timestamp(str(r[1])[:10]).date(), r[2]) for r in rows}
 
@@ -308,7 +329,7 @@ def trend_following_feature(candle_df):
 
 def load_signals():
     with engine.begin() as conn:
-        rows = conn.execute(text("SELECT * FROM stock_candle_info")).mappings().fetchall()
+        rows = conn.execute(text("SELECT * FROM stock_candle_info WHERE 통화 = 'USD'")).mappings().fetchall()
     df = pd.DataFrame(rows)
     if df.empty:
         raise RuntimeError("캔들 DB가 비어 있습니다. 먼저 sync 를 실행하세요.")
@@ -444,7 +465,7 @@ def reconcile(state):
 
 def record_buy(symbol, qty, price, fee, meta):
     uid, day = CONFIG["user_id"], pd.Timestamp(meta["day"]).date()
-    old = get_holdings().get(symbol)
+    old = get_holdings(include_off=True).get(symbol)
     name = None if old else find_stock_name(symbol)
     with engine.begin() as conn:
         conn.execute(text("""
@@ -466,20 +487,21 @@ def record_buy(symbol, qty, price, fee, meta):
             conn.execute(text("""
                 INSERT INTO current_prescription
                 (유저ID, 종목코드, 종목명, 최초매수일, KOUS, 평균매수가, 실제매수가,
-                 현재보유수량, 진입후최고가, 손절가, 최종갱신일시)
-                VALUES (:u, :s, :name, :d, 'USD', :p, :p, :q, :p, :stop, :d)"""),
+                 현재보유수량, 진입후최고가, 손절가, 최종갱신일시, auto_trade_on)
+                VALUES (:u, :s, :name, :d, 'US', :p, :p, :q, :p, :stop, :d, 1)"""),
                 {"u": uid, "s": symbol, "name": name, "d": day, "p": price, "q": qty,
                  "stop": round(price - meta["atr"] * CONFIG["atr_mult"], 2)})
 
 
 def record_sell(symbol, qty, price, fee, meta):
     uid, day = CONFIG["user_id"], pd.Timestamp(meta["day"]).date()
-    pos = get_holdings()[symbol]
+    pos = get_holdings(include_off=True)[symbol]
     entry, real = float(pos["평균매수가"]), float(pos["실제매수가"])
     bought = pd.Timestamp(pos["최초매수일"]).date()
     cost = real * qty
     profit = (price - real) * qty - fee
     left = float(pos["현재보유수량"]) - qty
+    pct = round(profit / cost * 100, 2)
     with engine.begin() as conn:
         conn.execute(text("""
             INSERT INTO sell_trade_log
@@ -489,8 +511,14 @@ def record_sell(symbol, qty, price, fee, meta):
              :cost, :profit, :ret, :reason)"""),
             {"u": uid, "s": symbol, "bought": bought, "d": day, "days": (day - bought).days,
              "entry": entry, "real": real, "ref": meta["ref_price"], "p": price,
-             "cost": cost, "profit": profit, "ret": round(profit / cost * 100, 2),
+             "cost": cost, "profit": profit, "ret": pct,
              "reason": meta["reason"]})
+        conn.execute(text("""
+            INSERT INTO prescription_history
+            (유저ID, 종목코드, 통화, 종목명, 매수일, 매도일, 보유기간, 매도수량, 손익금액, 손익률)
+            VALUES (:u, :s, 'USD', :name, :bought, :d, :days, :q, :profit, :ret)"""),
+            {"u": uid, "s": symbol, "name": pos["종목명"], "bought": bought, "d": day,
+             "days": (day - bought).days, "q": qty, "profit": round(profit, 2), "ret": pct})
         if left <= 1e-6:
             conn.execute(text("DELETE FROM current_prescription WHERE 유저ID=:u AND 종목코드=:s"),
                          {"u": uid, "s": symbol})
@@ -562,6 +590,13 @@ def buy_all_phase(daily, day, state):
             "SELECT 종목코드 FROM sell_trade_log WHERE 유저ID=:u AND 매도일자=:d"),
             {"u": CONFIG["user_id"], "d": day}).scalars())
 
+    # 사용자가 직접 보유한 종목은 사지 않음 (섞이면 구분 불가)
+    with engine.begin() as conn:
+        owned = set(conn.execute(text("SELECT 종목코드 FROM current_prescription WHERE 유저ID = :u"),
+                                 {"u": CONFIG["user_id"]}).scalars())
+    account = api("GET", "/api/v1/holdings", account=True)["items"]
+    owned = (owned | {i["symbol"] for i in account}) - set(holdings)
+
     prices = get_prices(list(set(holdings) | set(picks)))
     values = {s: float(p["현재보유수량"]) * prices.get(s, float(p["평균매수가"]))
               for s, p in holdings.items()}
@@ -573,7 +608,7 @@ def buy_all_phase(daily, day, state):
 
     by_symbol = daily.set_index("종목코드")
     for s in picks:
-        if s in sold or s in state["pending"] or s in state["tried"] or s not in prices:
+        if s in owned or s in sold or s in state["pending"] or s in state["tried"] or s not in prices:
             continue
         atr = float(by_symbol.at[s, "atr14"])
         stop_distance = atr * CONFIG["atr_mult"]
@@ -602,6 +637,7 @@ def run_once():
     state = load_state()
     if LIVE:
         reconcile(state)
+    init_new_targets(last_closed)
 
     if _synced != last_closed:
         sync_candles()
@@ -636,19 +672,7 @@ def run_once():
             save_state(state)
 
 
-def run():
-    current_user()
-    log(f"시작 ({'실거래' if LIVE else '모의'}), user_id={CONFIG['user_id']}")
-    while True:
-        try:
-            run_once()
-        except Exception as e:
-            log(f"오류: {type(e).__name__}: {e}")
-        time.sleep(CONFIG["poll_seconds"])
-
-
 def check():
-    """읽기 전용 점검: 동기화 예정 내역, 매수 후보, 보유 종목 판정"""
     last_closed, day, start, end = market_info()
     log(f"직전 마감일 {last_closed} | 거래일 {day} | 정규장 {start} ~ {end}")
     top = return_us_top_symbol("1d")
@@ -670,17 +694,14 @@ def check():
 
 
 def main():
-    global LIVE
     cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
-    LIVE = "--live" in sys.argv
     user = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--user=")), None)
-    if user:
-        set_user(user)
-    elif cmd != "sync":
-        sys.exit("로그인한 사용자를 지정하세요. 예: python auto_trade.py check --user=8")
-    commands = {"check": check, "sync": sync_candles, "once": run_once, "run": run}
-    if cmd not in commands:
+    commands = {"check": check, "sync": sync_candles}  # 매매는 worker.py 만 수행
+    if cmd not in commands or not user:
         sys.exit(__doc__)
+    
+    from worker import load_user_config
+    set_user(user, *load_user_config(int(user)))  # DB에 저장된 그 사용자의 키·설정
     commands[cmd]()
 
 

@@ -1,0 +1,116 @@
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #fff;
+    overflow-y: auto;
+    font-family: sans-serif;
+}
+
+html,
+body,
+.screen,
+.app {
+    scrollbar-width: none;
+}
+
+/* Chrome, Edge, Firefox */
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+.screen::-webkit-scrollbar,
+.app::-webkit-scrollbar {
+    display: none;
+}
+
+/* 구버전 Chrome, Safari */
+
+.screen {
+    height: auto;
+    display: block;
+}
+
+.app {
+    width: 100%;
+    height: auto;
+    margin: 0 auto;
+    padding: 2% 5%;
+}
+
+.app h3 {
+    margin: 2% 0
+}
+
+.tabs {
+    display: flex;
+    margin-top: 12px;
+}
+
+.tab-btn {
+    flex: 1;
+    padding: 8px 0;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: #7b8d82;
+    cursor: pointer;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.tab-btn.active {
+    color: #1f7a3b;
+    border-bottom-color: #1f7a3b;
+}
+
+.summary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 16px 0;
+}
+
+.summary dt {
+    width: 45%;
+}
+
+.summary dd {
+    width: 50%;
+    margin: 0;
+    text-align: right;
+}
+
+form {
+    display: flex;
+    flex-direction: column;
+    margin-top: 16px;
+}
+
+.input-label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.text-input {
+    width: 100%;
+    padding: 10px 12px;
+    margin-bottom: 14px;
+    border: 1px solid #d5ddd8;
+    border-radius: 6px;
+    font-size: 15px;
+}
+
+.save-btn {
+    width: 100%;
+    padding: 12px;
+    border: 0;
+    border-radius: 10px;
+    background: #1f7a3b;
+    color: #fff;
+    cursor: pointer;
+}
