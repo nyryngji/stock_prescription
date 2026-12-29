@@ -7,6 +7,7 @@
 
 .env : aes_256_key
 """
+
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from dotenv import load_dotenv
 from sqlalchemy import text
 
 from db import engine
+from func import rate_limit_usd
 
 load_dotenv()
 
@@ -31,12 +33,12 @@ KST = timezone(timedelta(hours=9))
 CONFIG = {
     "user_id": None,                  # 로그인한 사용자 (set_user 로 지정)
     "max_capital_usd": None,          # 봇이 운용할 최대 금액
-    "max_positions": 20,
-    "atr_mult": 3.0,
-    "score_threshold": 80,
-    "risk_per_trade": 0.10,           # 1회 허용 손실: 총자산의 10%
-    "max_single_position_pct": 0.05,  # 종목당 최대 비중: 5%
-    "min_trading_amount": 10 ** 10,   # 랭킹 거래대금 하한 (API 응답 통화 기준)
+    "max_positions": 0,
+    "atr_mult": 0,
+    "score_threshold": 0,
+    "risk_per_trade": 0,           # 1회 허용 손실: 총자산의 10%
+    "max_single_position_pct": 0,  # 종목당 최대 비중: 5%
+    "min_trading_amount": 0,   # 랭킹 거래대금 하한 (API 응답 통화 기준)
     "n_day": 260,
     "intraday_stop": True,            # 장중 현재가가 손절가 아래면 즉시 매도
     "poll_seconds": 30,
@@ -58,9 +60,8 @@ CANDLE_COLS = ["거래일시", "시가", "고가", "저가", "종가", "거래�
 def log(msg):
     print(f"[{datetime.now(KST):%m-%d %H:%M:%S}] {msg}", flush=True)
 
-
+# 
 def set_user(user_id, api_key=None, secret_key=None, config=None):
-    """사용자 전환. 토큰·계좌·실행 기록은 사용자별로 따로 보관."""
     global _token, _account_seq, _dry_done, _keys
     uid = int(user_id)
 
@@ -603,7 +604,7 @@ def buy_all_phase(daily, day, state):
     invested = sum(float(p["현재보유수량"]) * float(p["실제매수가"]) for p in holdings.values())
     cash = float(api("GET", "/api/v1/buying-power", account=True,
                      params={"currency": "USD"})["cashBuyingPower"])
-    capital = max(0.0, min(cash, CONFIG["max_capital_usd"] - invested))
+    capital = max(0.0, cash)
     total = capital + sum(values.values())
 
     by_symbol = daily.set_index("종목코드")

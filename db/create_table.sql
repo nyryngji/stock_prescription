@@ -107,8 +107,6 @@ CREATE TABLE user_trade_config (
     config_id                   BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
     유저ID                      BIGINT NOT NULL,
     market_type                 VARCHAR(10) NOT NULL CONSTRAINT DF_utc_market_type DEFAULT 'US',
-    capital_usd                 DECIMAL(20,5) NOT NULL CONSTRAINT DF_utc_capital_usd DEFAULT 0.00,
-    total_portfolio_value_usd   DECIMAL(20,5) NOT NULL CONSTRAINT DF_utc_total_portfolio_value_usd DEFAULT 10.00,
     max_positions               INT NOT NULL CONSTRAINT DF_utc_max_positions DEFAULT 10,
     max_single_position_pct     DECIMAL(5,2) NOT NULL CONSTRAINT DF_utc_max_single_position_pct DEFAULT 10.00,
     risk_per_trade_pct          DECIMAL(5,2) NOT NULL CONSTRAINT DF_utc_risk_per_trade_pct DEFAULT 1.00,

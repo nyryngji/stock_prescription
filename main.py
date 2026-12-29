@@ -176,7 +176,7 @@ def main_page(request: Request):
     user_id = request.session.get("user_id")
 
     with engine.connect() as conn:
-        row = conn.execute(text("SELECT api_key, api_secret_key, auto_trade_activate "
+        row = conn.execute(text("SELECT api_key, api_secret_key, auto_trade_activate, auto_trade_live "
                                 "FROM user_info WHERE 유저ID = :u"), {"u": user_id}).fetchone()
     # worker 가 토큰을 새로 발급하면 기존 토큰은 무효가 되므로 매번 새로 발급
     access_token = make_access_token(decrypt(row[0]), decrypt(row[1]))
@@ -196,6 +196,7 @@ def main_page(request: Request):
         context={
             "request": request,
             "auto_trade": bool(row[2]),
+            "live": bool(row[3]),
             "user_name": user_name,
             "account_number" : account_no2,
             "balance_krw": balance_krw,
@@ -205,7 +206,7 @@ def main_page(request: Request):
             "asset_count" : asset_count,
             "my_assets_price" : int(my_assets_price),
             "my_profit" : my_profit, 
-            "my_profit_percent" : my_profit_percent
+            "my_profit_percent" : my_profit_percent,
         },
     )
 

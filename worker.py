@@ -37,9 +37,8 @@ def load_user_config(user_id):
     
     config = {
         "max_positions": int(row["max_positions"]),
-        # DB에는 % 로 저장되어 있어 비율로 변환
-        "max_single_position_pct": float(row["max_single_position_pct"]) / 100,
-        "risk_per_trade": float(row["risk_per_trade_pct"]) / 100,
+        "max_single_position_pct": float(row["max_single_position_pct"]) / 100, # DB에는 % 로 저장되어 있어 비율로 변환
+        "risk_per_trade": float(row["risk_per_trade_pct"]) / 100, # DB에는 % 로 저장되어 있어 비율로 변환
         "atr_mult": float(row["atr_multiplier"]),
         "score_threshold": float(row["score_threshold"]),
     }
