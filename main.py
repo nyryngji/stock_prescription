@@ -1,4 +1,4 @@
-# 실행 : uvicorn main:app --reload
+# 실행 : python -m uvicorn main:app --reload
 
 from fastapi import FastAPI, Request, Form, Body, HTTPException
 from fastapi.templating import Jinja2Templates
@@ -215,7 +215,7 @@ def show_treat_record(request: Request):
     access_token = request.session.get("access_token")
 
     with engine.connect() as conn:
-        query = text("SELECT * FROM prescription_history WHERE 유저ID = :u")
+        query = text("SELECT * FROM prescription_history WHERE 유저ID = :u and YEAR(매도일) = YEAR(GETDATE())")
         db_ph = conn.execute(query, {"u": request.session.get("user_id")}).fetchall()   
 
     db_ph = pd.DataFrame(db_ph)
@@ -226,8 +226,19 @@ def show_treat_record(request: Request):
     grouped_records = {}
     db_ph['매도일'] = pd.to_datetime(db_ph['매도일']).dt.strftime('%Y-%m-%d')
 
-    for i,j in sorted(db_ph.groupby('연월'), reverse=True):
-        grouped_records[i] = j.to_dict(orient="records")
+
+    trades = []
+    for (code, bought), g in db_ph.groupby(["종목코드", "매수일"]):
+        g = g.sort_values("매도일")
+        cost = g["투자금액"].astype(float).sum()
+        rate = (g["손익금액"].astype(float).sum() / cost * 100) if cost else g["손익률"].astype(float).mean()
+        last = g["매도일"].iloc[-1]
+        trades.append({"name": g["종목명"].iloc[-1], "bought": bought, "sold": last,
+                    "rate": round(float(rate), 2), "sells": g.to_dict(orient="records")})
+        print(code, bought, len(g), g["손익금액"].sum(), cost, round(float(rate), 2))
+
+    for t in sorted(trades, key=lambda t: t["sold"], reverse=True):
+        grouped_records.setdefault(t["sold"][:7], []).append(t)
 
     plus_cnt, minus_cnt, plus_money, minus_money = return_pm(db_ph)
 
@@ -326,6 +337,7 @@ def set_stock_flag(request: Request, symbol: str = Body(...), enabled: bool = Bo
                 WHERE 유저ID = :u AND 종목코드 = :s"""), values)
     return {"symbol": symbol, "enabled": True}
 
+
 # worker 가 토큰을 새로 발급하면 기존 토큰은 무효가 되므로 저장해 두지 않고 새로 발급
 def new_token(user_id):
     with engine.connect() as conn:
@@ -333,12 +345,14 @@ def new_token(user_id):
                            {"u": user_id}).fetchone()
     return make_access_token(decrypt(row[0]), decrypt(row[1]))
 
+
 def current_holdings(access_token):
     res = requests.get("https://openapi.tossinvest.com/api/v1/holdings",
                        headers={"Authorization": f"Bearer {access_token}",
                                 "X-Tossinvest-Account": "1"}, timeout=10)
     res.raise_for_status()
     return res.json()["result"]["items"]
+
 
 @app.get("/logout")
 def logout_page(request: Request):
@@ -349,6 +363,7 @@ def logout_page(request: Request):
         name="login.html",
         context={"request": request},
     )
+
 
 @app.post("/settings")
 def save_settings(

@@ -274,6 +274,79 @@ def sync_candles(preview=False):
     log("캔들 동기화 완료")
 
 
+def sync_holdings(state):
+    """토스의 실제 보유 종목(KR, US)에 current_prescription을 맞춤"""
+    uid, today = current_user(), datetime.now(KST).date()
+    items = api("GET", "/api/v1/holdings", account=True)["items"]
+    real = {i["symbol"]: i for i in items if i["marketCountry"] in ("KR", "US")}
+
+    with engine.begin() as conn:
+        db = set(conn.execute(text(
+            "SELECT 종목코드 FROM current_prescription WHERE 유저ID=:u"),
+            {"u": uid}).scalars())
+
+        for s in (set(real) | db) - set(state["pending"]):  # 체결 대기 종목은 제외
+            key = {"u": uid, "s": s}
+            if s not in real:  # 전부 매도
+                conn.execute(text("DELETE FROM current_prescription "
+                                  "WHERE 유저ID=:u AND 종목코드=:s"), key)
+                continue
+            i = real[s]
+            q = float(i["quantity"])
+            p = float(i["averagePurchasePrice"])
+            v = {**key, "q": q, "p": p, "d": today, "name": i["name"],
+                 "kous": i["marketCountry"],
+                 "real": (float(i["marketValue"]["purchaseAmount"])
+                          + float(i["cost"]["commission"])) / q}
+            if s in db:
+                conn.execute(text("""
+                    UPDATE current_prescription
+                    SET 현재보유수량=:q, 평균매수가=:p, 실제매수가=:real, 최종갱신일시=:d
+                    WHERE 유저ID=:u AND 종목코드=:s"""), v)
+            else:  # 새로 매수: 자동매매는 꺼둠
+                conn.execute(text("""
+                    INSERT INTO current_prescription
+                    (유저ID, 종목코드, 종목명, 최초매수일, KOUS, 평균매수가, 실제매수가,
+                     현재보유수량, 진입후최고가, 최종갱신일시, auto_trade_on)
+                    VALUES (:u, :s, :name, :d, :kous, :p, :real, :q, :p, :d, 0)"""), v)
+                
+def sync_history(state, last_closed):
+    """장 마감 기준일이 바뀔 때마다 매도 내역과 최초매수일을 갱신"""
+    if state.get("history_day") == str(last_closed):
+        return
+
+    from func import return_all_order_record, return_trade_df
+
+    uid = current_user()
+    orders = return_all_order_record(_token)  # 봇이 쓰는 토큰을 그대로 사용
+    log(f"주문 조회 {len(orders)}건")
+    df = return_trade_df(orders, _token, uid) if not orders.empty else None
+    if df is None or df.empty:
+        return
+
+    opened = df[df["매도일"] == "-"]          # 보유 중인 종목
+    closed = df[df["매도일"] != "-"].copy()   # 매도 건 (분할매도 포함)
+    for col in ("매수일", "매도일"):
+        closed[col] = closed[col].map(lambda x: x.date())
+
+    with engine.begin() as conn:  # 실패하면 전부 취소
+        for symbol, bought in zip(opened["종목코드"], opened["매수일"]):
+            conn.execute(text("UPDATE current_prescription SET 최초매수일=:d "
+                              "WHERE 유저ID=:u AND 종목코드=:s"),
+                         {"d": bought.date(), "u": uid, "s": symbol})
+
+        if not closed.empty:
+            cols = ", ".join(closed.columns)
+            params = ", ".join(f":{c}" for c in closed.columns)
+            conn.execute(text("DELETE FROM prescription_history WHERE 유저ID=:u"), {"u": uid})
+            conn.execute(text(f"INSERT INTO prescription_history ({cols}) VALUES ({params})"),
+                         closed.to_dict(orient="records"))
+
+    log(f"내역 {len(closed)}건 저장, 보유 {len(opened)}종목 최초매수일 확인")
+    state["history_day"] = str(last_closed)
+    save_state(state)
+
+
 # ─────────────────────── 지표 / 신호 ───────────────────────
 def trend_following_feature(candle_df):
     df = candle_df.sort_values(["종목코드", "거래일시"]).reset_index(drop=True)
@@ -638,6 +711,8 @@ def run_once():
     state = load_state()
     if LIVE:
         reconcile(state)
+    sync_holdings(state)
+    sync_history(state, last_closed)
     init_new_targets(last_closed)
 
     if _synced != last_closed:

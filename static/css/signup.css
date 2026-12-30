@@ -10,10 +10,16 @@ body {
   min-height: 100%;
 }
 
+@font-face {
+  font-family: "Nexon";
+  src: url("C:\pres_stock\NEXON Lv2 Gothic Bold.ttf") format("truetype");
+  font-style: normal;
+}
+
 body {
   background: #e9f3ea;
   color: #21352a;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: "Nexon", sans-serif;
   display: flex;
   justify-content: center;
   align-items: flex-start;

@@ -648,15 +648,15 @@ def return_all_order_record(access_token):
         cnt += 1
         nextCursor = order_history['nextCursor']
 
-    all_order_history = [[i['symbol'], 
-                        i['currency'],
-                        i['side'], 
-                        float(i['execution']['filledQuantity']),
-                        round(float(i['execution']['averageFilledPrice']),2), 
-                        round(float(i['execution']['filledAmount']),2),
-                        round(float(i['execution']['commission']),2), 
-                        round(float(i['execution']['tax']),2), 
-                        i['execution']['filledAt']] 
+    all_order_history = [[i['symbol'], # 종목코드
+                        i['currency'], # 통화
+                        i['side'], # BUY/SELL
+                        float(i['execution']['filledQuantity']), # 매매 주식 수량
+                        round(float(i['execution']['averageFilledPrice']),2), # 1주당 가격
+                        round(float(i['execution']['filledAmount']),2), # 구매 금액
+                        round(float(i['execution']['commission']),2), # 수수료
+                        round(float(i['execution']['tax']),2), # 세금
+                        i['execution']['filledAt']] # 체결날짜
         for i in all_order_history if i['status'] == 'FILLED']
 
     all_order_history = pd.DataFrame(all_order_history, columns=['symbol','currency','side','filledQuantity', 'averageFilledPrice',
@@ -673,95 +673,44 @@ def return_all_order_record(access_token):
 
 # 손익률 계산 후 df 반환
 def return_trade_df(all_order_history, access_token, user_id):
+    current_day = datetime.now(timezone(timedelta(hours=9)))
+    rows = []
 
-    # KST 타임존 설정
-    KST = timezone(timedelta(hours=9))
-    current_day = datetime.now(KST)
+    for symbol, group in all_order_history.groupby('symbol'):
+        name = find_stock_name(symbol, access_token)
+        qty, cost, buy_date = 0.0, 0.0, None
 
-    trade_df = []
+        for _, r in group.sort_values('filledAt').iterrows():
+            fee = r['commission'] + r['tax']
+            if r['side'] == 'BUY':
+                if buy_date is None:
+                    buy_date = r['filledAt']
+                qty += r['filledQuantity']
+                cost += r['filledAmount'] + fee
+            elif qty > 1e-6:
+                sold = min(r['filledQuantity'], qty)
+                sold_cost = cost * sold / qty
+                profit = (r['filledAmount'] - fee) * sold / r['filledQuantity'] - sold_cost
+                rows.append({
+                    '유저ID': user_id, '종목코드': symbol, '통화': r['currency'], '종목명': name,
+                    '매수일': buy_date, '매도일': r['filledAt'],
+                    '보유기간': (r['filledAt'] - buy_date).days, '매도수량': sold,
+                    '손익금액': round(profit, 2), '손익률': round(profit / sold_cost * 100, 2),
+                    '투자금액': round(sold_cost, 2)})          # ← 매도 건에 추가
+                qty -= sold
+                cost -= sold_cost
+                if qty <= 1e-6:
+                    qty, cost, buy_date = 0.0, 0.0, None
 
-    # 그룹별로 주식 매매내역 확인
-    for group, group_data in all_order_history.groupby('symbol'):
-        group_data = group_data.sort_values(by='filledAt').reset_index(drop=True)
-
-        buy_date, sell_date = None, None  # 매수/매도 날짜
-        buy_price, sell_price = 0, 0      # 매수/매도 총금액
-        buy_cnt, sell_cnt = 0, 0          # 매수/매도 수량
-        commision = 0                      # 수수료 및 세금 합계
-
-        for idx, row in group_data.iterrows():
-            # 1. 매수 주문 처리
-            if row['side'] == 'BUY':
-                if buy_date is None:  # 첫 번째 매수일 기록
-                    buy_date = row['filledAt']
-                buy_price += row['filledAmount']
-                buy_cnt += row['filledQuantity']
-                commision += row['commission'] + row['tax']
-
-            # 2. 매도 주문 처리
-            elif row['side'] == 'SELL':
-                if buy_date is not None:  # 매수 내역이 존재하는 경우
-                    sell_date = row['filledAt']
-                    sell_price += row['filledAmount']
-                    sell_cnt += row['filledQuantity']
-                    commision += (row['commission'] + row['tax'])
-
-                    # 모든 수량을 매도했는지 확인 (완청)
-                    if buy_cnt > 0 and (buy_cnt - sell_cnt < 1e-4):
-                        profit_loss = sell_price - buy_price - commision
-                        profit_loss_percentage = (profit_loss / buy_price) * 100 if buy_price != 0 else 0
-
-                        trade_df.append({
-                            '종목코드': group,
-                            '통화': row['currency'],
-                            '종목명': find_stock_name(group, access_token),
-                            '매수일': buy_date,
-                            '매도일': sell_date,
-                            '보유기간': (sell_date - buy_date).days,
-                            '매도수량': sell_cnt,
-                            '손익금액': round(profit_loss, 2),
-                            '손익률': round(profit_loss_percentage, 2)
-                        })
-
-                        # 완전 매도 후 변수 초기화
-                        buy_date = None
-                        sell_date = None
-                        buy_price, buy_cnt = 0, 0
-                        sell_price, sell_cnt = 0, 0
-                        commision = 0
-
-        # 3. 해당 종목의 모든 주문 내역 순회가 끝난 후 잔여 수량 확인
-        remaining_cnt = buy_cnt - sell_cnt
-        if remaining_cnt > 1e-4 and buy_date is not None:
-            last_row = group_data.iloc[-1]
-
-            trade_df.append({
-                '종목코드': group,
-                '통화': last_row['currency'],
-                '종목명': find_stock_name(group, access_token),
-                '매수일': buy_date,
-                '매도일': '-',
+        if buy_date is not None:  # 아직 보유 중
+            rows.append({
+                '유저ID': user_id, '종목코드': symbol, '통화': r['currency'], '종목명': name,
+                '매수일': buy_date, '매도일': '-',              # ← 반드시 '-'
                 '보유기간': (current_day - buy_date).days,
-                '매도수량': 0,
-                '손익금액': 0,
-                '손익률': 0
-            })
+                '매도수량': 0, '손익금액': 0, '손익률': 0, '투자금액': 0})
 
-    trade_df = pd.DataFrame(trade_df)
-
-    if not trade_df.empty:
-        # 종목명 매핑
-        unique_symbols = trade_df['종목코드'].unique()
-        stock_map = {symbol: find_stock_name(symbol, access_token) for symbol in unique_symbols}
-        trade_df['종목명'] = trade_df['종목코드'].map(stock_map)
-
-        # 유저ID 추가
-        trade_df['유저ID'] = user_id
-
-        # '잔여수량' 컬럼을 포함하여 최종 출력
-        trade_df = trade_df[['유저ID', '종목코드', '통화', '종목명', '매수일', '매도일', '보유기간', '매도수량', '손익금액', '손익률']]
-
-        return trade_df
+    return pd.DataFrame(rows, columns=['유저ID', '종목코드', '통화', '종목명', '매수일', '매도일',
+                                       '보유기간', '매도수량', '손익금액', '손익률', '투자금액'])
 
 # 매수 후 최고가 구하기
 def return_max_price(access_token, symbol, my_portfolio):
