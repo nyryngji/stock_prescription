@@ -27,11 +27,24 @@
         </div>
 
         <div class="toggle-group">
-          <span class="toggle-label">{{ "자동 처방중" if auto_trade else "자동 처방 해제" }}</span>
+          <!-- <span class="toggle-label">{{ "자동 처방중" if auto_trade else "자동 처방 해제" }}</span>
           <label class="toggle-switch">
             <input type="checkbox" class="toggle-input" {% if auto_trade %}checked{% endif %} />
             <span class="toggle-slider"></span>
-          </label>
+          </label> -->
+          {% set state = 'off' if not auto_trade else ('live' if live else 'mock') %}
+          {% set labels = {'off': '자동 처방 해제', 'mock': '모의 처방중', 'live': '실전 처방중'} %}
+          <details class="mode-menu" data-mode="{{ state }}">
+            <summary>{{ labels[state] }}</summary>
+            <div class="mode-list">
+              <button type="button" data-value="off"><span><img
+                    src="https://img.icons8.com/?size=100&id=61012&format=png&color=000000"></span>자동 처방 해제</button>
+              <button type="button" data-value="mock"><span><img
+                    src="https://img.icons8.com/?size=100&id=59862&format=png&color=000000"></span>모의 처방중</button>
+              <button type="button" data-value="live"><span><img
+                    src="https://img.icons8.com/?size=100&id=91476&format=png&color=000000"></span>실전 처방중</button>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -99,7 +112,8 @@
           {% for kr_stock in portfolio_kr %}
           <article class="treatment-item">
             <div class="item-left">
-              <img src="https://img.icons8.com/?size=100&id=9537&format=png&color=1F7A3B" class="ticker-circle">
+              <button type="button" class="pin-btn" data-symbol="{{ kr_stock.symbol }}" data-name="{{ kr_stock.name }}"
+                disabled>단약중</button>
 
               <div class="ticker-info">
                 <p class="ticker-name">{{ kr_stock.name }}</p>
@@ -128,7 +142,8 @@
           {% for us_stock in portfolio_us %}
           <article class="treatment-item">
             <div class="item-left">
-              <button type="button" class="pin-btn" data-symbol="{{ us_stock.symbol }}" disabled>단약중</button>
+              <button type="button" class="pin-btn" data-symbol="{{ us_stock.symbol }}" data-name="{{ us_stock.name }}"
+                disabled>단약중</button>
 
               <div class="ticker-info">
                 <p class="ticker-name">{{ us_stock.name }}</p>
@@ -252,7 +267,7 @@
 
     pinButtons.forEach((b) => b.addEventListener("click", async () => {
       const enabled = b.dataset.on !== "true";
-      if (enabled && !confirm(b.dataset.symbol + " 자동매매를 켤까요? 매도 조건에 해당하면 바로 팔릴 수 있습니다.")) return;
+      if (enabled && !confirm(b.dataset.name + " 자동매매를 켤까요? 매도 조건에 해당하면 바로 팔릴 수 있습니다.")) return;
       b.disabled = true;
       const res = await fetch("/auto-trade/stocks", {
         method: "POST",
@@ -279,6 +294,34 @@
       settingsDialog.showModal();
     });
     document.getElementById("close-settings").addEventListener("click", () => settingsDialog.close());
+
+
+    const menu = document.querySelector(".mode-menu");
+    const summary = menu.querySelector("summary");
+
+    // 선택된 버튼의 이미지와 글자를 summary에 그대로 표시
+    const showMode = (mode) => {
+      menu.dataset.mode = mode;
+      summary.innerHTML = menu.querySelector(`button[data-value="${mode}"]`).innerHTML;
+    };
+    showMode(menu.dataset.mode);  // 처음 화면
+
+    menu.querySelectorAll("button").forEach((btn) => btn.addEventListener("click", async () => {
+      const mode = btn.dataset.value;
+      menu.open = false;
+      if (mode === menu.dataset.mode) return;
+      if (mode === "live" && !confirm("실제 돈으로 주문이 나갑니다. 실전으로 바꿀까요?")) return;
+      const res = await fetch("/auto-trade", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      }).catch(() => null);
+      if (!res || !res.ok) return alert("저장에 실패했습니다. 다시 로그인해 주세요.");
+      showMode(mode);
+    }));
+
+    document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.open = false; });
+
   </script>
 </body>
 

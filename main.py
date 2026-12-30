@@ -69,8 +69,6 @@ def signup(
 ):
     # access_token 생성
     access_token = make_access_token(toss_api_key, toss_secret_key)
-    request.session["access_token"] = access_token
-    print("access_token : ", access_token)
 
     # 신규 가입자 계좌번호
     account_number = account_info(access_token)
@@ -159,8 +157,6 @@ def login(
 
     # AES로 저장한 정보 복호화
     request.session["user_name"] = row.유저명
-    request.session["account_no"] = decrypt(row.계좌번호)
-    request.session["access_token"] = make_access_token(decrypt(row.API_KEY), decrypt(row.API_SECRET_KEY))
     request.session["user_id"] = row.유저ID
 
     return RedirectResponse(url="/main", status_code=303)
@@ -169,18 +165,20 @@ def login(
 @app.get("/main")
 def main_page(request: Request):
 
-    # 유저명, toss api 가져오기
-    user_name = request.session.get("user_name")
-    account_no = request.session.get("account_no")
-    account_no2 = account_no[:3] + '-**-' + '***' + account_no[-3:]
     user_id = request.session.get("user_id")
+    user_name = request.session.get("user_name")
 
     with engine.connect() as conn:
-        row = conn.execute(text("SELECT api_key, api_secret_key, auto_trade_activate, auto_trade_live "
+        row = conn.execute(text("SELECT api_key, api_secret_key, 계좌번호, auto_trade_activate, auto_trade_live "
                                 "FROM user_info WHERE 유저ID = :u"), {"u": user_id}).fetchone()
+            
+    # 유저명, toss api 가져오기
+    account_no = decrypt(row[2])
+    account_no2 = account_no[:3] + '-**-' + '***' + account_no[-3:]
+
+    
     # worker 가 토큰을 새로 발급하면 기존 토큰은 무효가 되므로 매번 새로 발급
     access_token = make_access_token(decrypt(row[0]), decrypt(row[1]))
-    request.session["access_token"] = access_token
 
     balance_krw = rate_limit_krw(access_token)
     balance_usd = rate_limit_usd(access_token)
@@ -235,7 +233,6 @@ def show_treat_record(request: Request):
         last = g["매도일"].iloc[-1]
         trades.append({"name": g["종목명"].iloc[-1], "bought": bought, "sold": last,
                     "rate": round(float(rate), 2), "sells": g.to_dict(orient="records")})
-        print(code, bought, len(g), g["손익금액"].sum(), cost, round(float(rate), 2))
 
     for t in sorted(trades, key=lambda t: t["sold"], reverse=True):
         grouped_records.setdefault(t["sold"][:7], []).append(t)
@@ -277,14 +274,17 @@ def show_treat_record(request: Request):
 
 # 자동매매 켜기/끄기 (매매 자체는 worker.py 가 수행)
 @app.post("/auto-trade")
-def set_auto_trade(request: Request, enabled: bool = Body(..., embed=True)):
+def set_auto_trade(request: Request, mode: str = Body(..., embed=True)):
     user_id = request.session.get("user_id")
     if user_id is None:
         raise HTTPException(status_code=401)
+    if mode not in ("off", "mock", "live"):
+        raise HTTPException(status_code=400)
     with engine.begin() as conn:
-        conn.execute(text("UPDATE user_info SET auto_trade_activate = :e WHERE 유저ID = :u"),
-                     {"e": int(enabled), "u": user_id})
-    return {"enabled": enabled}
+        conn.execute(text("UPDATE user_info SET auto_trade_activate = :a, auto_trade_live = :l "
+                          "WHERE 유저ID = :u"),
+                     {"a": int(mode != "off"), "l": int(mode == "live"), "u": user_id})
+    return {"mode": mode}
 
 
 # 종목별 버튼 상태: {"AAPL": true, ...} (목록에 없으면 꺼짐)
@@ -314,11 +314,12 @@ def set_stock_flag(request: Request, symbol: str = Body(...), enabled: bool = Bo
 
     # 켤 때는 실제 계좌의 수량·평균가로 맞춤 (가입 이후 직접 거래했을 수 있음)
     holding = next((i for i in current_holdings(new_token(user_id))
-                    if i["symbol"] == symbol and i["marketCountry"] == "US"), None)
+                    if i["symbol"] == symbol and i["marketCountry"] in ("KR", "US")), None)
     if holding is None:
-        raise HTTPException(status_code=400, detail="보유 중인 미국 주식만 켤 수 있습니다.")
+        raise HTTPException(status_code=400, detail="보유 중인 주식만 켤 수 있습니다.")
     values = {**key, "name": holding["name"], "p": float(holding["averagePurchasePrice"]),
-              "q": float(holding["quantity"]), "d": date.today(), "now": datetime.now()}
+              "q": float(holding["quantity"]), "d": date.today(), "now": datetime.now(),
+              "kous": holding["marketCountry"]}
 
     with engine.begin() as conn:
         row = conn.execute(text("SELECT auto_trade_on FROM current_prescription "
@@ -328,7 +329,7 @@ def set_stock_flag(request: Request, symbol: str = Body(...), enabled: bool = Bo
                 INSERT INTO current_prescription
                 (유저ID, 종목코드, 종목명, 최초매수일, KOUS, 평균매수가, 실제매수가,
                  현재보유수량, 최종갱신일시, auto_trade_on)
-                VALUES (:u, :s, :name, :d, 'US', :p, :p, :q, :now, 1)"""), values)
+                VALUES (:u, :s, :name, :d, :kous, :p, :p, :q, :now, 1)"""), values)
         elif not row[0]:  # 손절가를 비우면 worker 가 현재가 기준으로 다시 설정
             conn.execute(text("""
                 UPDATE current_prescription
